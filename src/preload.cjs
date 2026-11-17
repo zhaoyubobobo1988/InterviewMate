@@ -1,0 +1,22 @@
+const { contextBridge, ipcRenderer } = require('electron');
+contextBridge.exposeInMainWorld('workbench', {
+  getConfig: () => ipcRenderer.invoke('config:get'),
+  saveConfig: value => ipcRenderer.invoke('config:save', value),
+  saveAnswerSkill: value => ipcRenderer.invoke('skills:save', value),
+  getKnowledge: () => ipcRenderer.invoke('knowledge:get'),
+  createKnowledge: value => ipcRenderer.invoke('knowledge:create', value),
+  updateKnowledge: value => ipcRenderer.invoke('knowledge:update', value),
+  deleteKnowledge: id => ipcRenderer.invoke('knowledge:delete', id),
+  getKnowledgeDocument: value => ipcRenderer.invoke('knowledge:document', value),
+  saveKnowledgeDocument: value => ipcRenderer.invoke('knowledge:save-document', value),
+  enableKnowledgeDocument: value => ipcRenderer.invoke('knowledge:enable-document', value),
+  deleteKnowledgeDocument: value => ipcRenderer.invoke('knowledge:delete-document', value),
+  importKnowledgeFiles: id => ipcRenderer.invoke('knowledge:import', id),
+  saveKnowledgeSettings: value => ipcRenderer.invoke('knowledge:settings', value),
+  searchKnowledge: question => ipcRenderer.invoke('knowledge:search', question),
+  resetConfig: () => ipcRenderer.invoke('config:reset'),
+  transcribe: pcm => ipcRenderer.invoke('audio:transcribe', { pcm }),
+  ask: question => ipcRenderer.invoke('answer:start', { question }),
+  stopAnswer: () => ipcRenderer.invoke('answer:stop'),
+  onAnswer: callback => { const listener = (_event, value) => callback(value); ipcRenderer.on('answer:event', listener); return () => ipcRenderer.removeListener('answer:event', listener); },
+});

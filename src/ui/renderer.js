@@ -1,0 +1,261 @@
+const $ = id => document.getElementById(id);
+let config, capture, captureSource, captureBusy = false, stopping = false;
+let frameCount = 0, byteCount = 0, segmentCount = 0, lastFrameAt, intervals = [];
+let transcriptionQueue = Promise.resolve(), pendingTranscriptions = 0, questionQueue = [], answering = false, currentAnswer;
+let toastTimer;
+let answerSkills = [], customSystemPrompt = '';
+
+function toast(message) { $('toast').textContent = message; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').hidden = true; }, 6500); }
+function showView(name) {
+  for (const view of document.querySelectorAll('.view')) view.hidden = view.id !== name;
+  for (const button of document.querySelectorAll('[data-view]')) button.classList.toggle('active', button.dataset.view === name);
+}
+function renderSkillPreview() {
+  const selected = document.querySelector('input[name="answer-skill"]:checked').value;
+  const skill = answerSkills.find(item => item.id === selected);
+  const custom = selected === 'custom';
+  $('skill-preview-title').textContent = skill.name;
+  $('skill-description').textContent = skill.description;
+  $('system-prompt').readOnly = !custom;
+  $('system-prompt').value = custom ? customSystemPrompt : skill.prompt;
+  $('customize-skill').hidden = custom;
+  $('skill-help').textContent = custom ? '写下你希望 AI 如何回答。应用后会保存到本机。' : '内置规则可直接使用，也可以复制为自定义版本修改。';
+  const dirty = selected !== config.practice.answerSkill || (custom && customSystemPrompt !== config.practice.systemPrompt);
+  $('skills-result').textContent = dirty ? '预览中，应用后生效' : '当前正在使用此风格';
+}
+function updateAnswerStyle(practice) {
+  config.practice.answerSkill = practice.answerSkill;
+  config.practice.systemPrompt = practice.systemPrompt;
+  customSystemPrompt = practice.systemPrompt;
+  const active = answerSkills.find(skill => skill.id === practice.answerSkill);
+  $('active-skill').textContent = `当前使用：${active.name}`;
+  $('workspace-skill').textContent = active.name;
+  for (const skill of answerSkills) {
+    $(`skill-${skill.id}`).checked = skill.id === active.id;
+    $(`skill-current-${skill.id}`).hidden = skill.id !== active.id;
+  }
+  renderSkillPreview();
+}
+function buildSkillOptions() {
+  for (const skill of answerSkills) {
+    const card = document.createElement('label'); card.className = 'skill-card';
+    const input = document.createElement('input'); input.type = 'radio'; input.name = 'answer-skill'; input.id = `skill-${skill.id}`; input.value = skill.id;
+    input.onchange = renderSkillPreview;
+    const mark = document.createElement('span'); mark.className = 'skill-card-mark'; mark.textContent = skill.mark; mark.setAttribute('aria-hidden', 'true');
+    const name = document.createElement('span'); name.className = 'skill-card-name'; name.textContent = skill.name;
+    const description = document.createElement('span'); description.className = 'skill-card-description'; description.textContent = skill.description;
+    const footer = document.createElement('span'); footer.className = 'skill-card-footer';
+    const label = document.createElement('span'); label.textContent = skill.label;
+    const current = document.createElement('span'); current.id = `skill-current-${skill.id}`; current.className = 'skill-current'; current.textContent = '· 使用中'; current.hidden = true;
+    footer.append(label, current); card.append(input, mark, name, description, footer); $('skill-options').append(card);
+  }
+}
+function updateConfig(value) {
+  config = value;
+  for (const kind of ['asr', 'ai']) {
+    $(`${kind}-status`).textContent = config[kind].ready ? config[kind].model : '未接入';
+    $(`${kind}-dot`).classList.toggle('connected', config[kind].ready);
+    $(`${kind}-url`).value = config[kind].baseUrl;
+    $(`${kind}-model`).value = config[kind].model;
+    const keyInput = $(`${kind}-key`);
+    keyInput.value = '';
+    keyInput.placeholder = config[kind].hasKey ? '●●●●●●●●  已保存' : '暂未配置';
+    keyInput.dataset.keySaved = String(config[kind].hasKey);
+    keyInput.title = '留空保留原密钥；输入新密钥后保存可替换。';
+  }
+  $('silence').value = config.practice.silenceMs; $('threshold').value = config.practice.threshold;
+  $('asr-hotwords').value = config.asr.hotwords;
+  $('auto-ask').checked = config.practice.autoAsk;
+  updateAnswerStyle(config.practice);
+  $('connection-note').textContent = config.asr.ready
+    ? config.ai.ready ? '识别与回答接口已配置' : '识别接口已配置，回答模型待接入'
+    : config.ai.ready ? '回答模型已配置，语音识别待接入' : '接口稍后配置，本地采音现在就能用';
+  const transcriptHint = $('transcript-empty')?.querySelector('p');
+  if (transcriptHint && config.asr.ready) transcriptHint.textContent = '选择音源开始采音，或导入 WAV 音频。识别文字会出现在这里。';
+  const answerHint = $('answer-empty')?.querySelector('p');
+  if (answerHint && config.ai.ready) answerHint.textContent = '手动输入问题，或从识别记录中提问。勾选自动提问后，识别文字会自动交给回答模型。';
+}
+function queueStatus() {
+  $('queue-status').textContent = pendingTranscriptions || questionQueue.length
+    ? `等待识别 ${pendingTranscriptions} 段 · 等待回答 ${questionQueue.length} 条` : '没有等待中的任务';
+}
+function onFrame(rms, bytes) {
+  frameCount++; byteCount += bytes;
+  const now = performance.now();
+  if (lastFrameAt !== undefined) { intervals.push(now - lastFrameAt); if (intervals.length > 100) intervals.shift(); }
+  lastFrameAt = now;
+  $('meter-fill').style.width = `${Math.min(100, rms * 600)}%`;
+  const mean = intervals.length ? Math.round(intervals.reduce((a, b) => a + b, 0) / intervals.length) : '—';
+  $('diagnostic-summary').textContent = `${captureSource === 'selftest' ? '本地自检' : '采音'} · ${frameCount} 帧 · ${(byteCount / 1024).toFixed(1)} KB · 帧到达间隔约 ${mean} ms`;
+}
+function newSegment(pcm, source = captureSource) {
+  $('transcript-empty')?.remove(); segmentCount++; $('segment-count').textContent = segmentCount;
+  const item = document.createElement('article'); item.className = 'transcript-item';
+  const heading = document.createElement('div'); heading.className = 'item-meta';
+  heading.textContent = `${source === 'selftest' ? '自检音频' : source === 'file' ? '音频文件' : source === 'system' ? '系统声音' : '麦克风'} · ${(pcm.byteLength / 32000).toFixed(1)} 秒`;
+  const text = document.createElement('p'); const status = document.createElement('span'); status.className = 'item-status';
+  item.append(heading, text, status); $('segments').prepend(item);
+  if (source === 'selftest' || !config.asr.ready) {
+    text.textContent = source === 'selftest' ? '本地分帧与断句自检片段' : '已采集到音频片段';
+    status.textContent = source === 'selftest' ? '仅本地处理，未发送接口' : '语音识别未接入，片段未上传';
+    return;
+  }
+  text.textContent = '等待识别…'; pendingTranscriptions++; queueStatus();
+  transcriptionQueue = transcriptionQueue.then(async () => {
+    status.textContent = '正在请求语音识别';
+    try {
+      const result = await window.workbench.transcribe(pcm);
+      text.textContent = result.text || '这一段没有识别到文字';
+      status.textContent = `识别完成 · 接口耗时 ${result.elapsedMs} ms`;
+      if (result.text.trim()) {
+        const ask = document.createElement('button'); ask.className = 'text-button'; ask.textContent = '用这句提问';
+        ask.onclick = () => enqueueQuestion(result.text); item.append(ask);
+        if ($('auto-ask').checked) enqueueQuestion(result.text);
+      }
+    } catch (error) { text.textContent = '识别未完成'; status.textContent = error.message; item.classList.add('failed'); }
+    finally { pendingTranscriptions--; queueStatus(); }
+  });
+}
+async function stopCapture() {
+  if (!capture || stopping) return;
+  stopping = true;
+  try { await capture.stop(); }
+  catch (error) { toast(error.message); }
+  finally {
+    capture = undefined; captureBusy = false; stopping = false;
+    $('capture-label').textContent = '开始采音'; $('capture').classList.remove('recording');
+    $('capture-state').textContent = captureSource === 'selftest' ? '自检完成' : '已停止';
+    $('self-test').disabled = false; $('source').disabled = false; $('meter-fill').style.width = '0%';
+    $('capture').disabled = false;
+  }
+}
+async function startCapture(source) {
+  if (captureBusy) return;
+  captureBusy = true; captureSource = source; frameCount = 0; byteCount = 0; lastFrameAt = undefined; intervals = [];
+  $('source').disabled = true; $('self-test').disabled = true; $('capture').disabled = true;
+  $('capture-state').textContent = source === 'selftest' ? '正在进行本地自检…' : '正在打开音源…';
+  capture = new window.AudioCapture(config.practice, onFrame, newSegment, stopCapture);
+  try {
+    if (source === 'selftest') await capture.selfTest(); else await capture.start(source);
+    $('capture').disabled = false; $('capture-label').textContent = '停止采音'; $('capture').classList.add('recording');
+    $('capture-state').textContent = source === 'selftest' ? '自检中 · 不联网' : source === 'system' ? '正在采集系统声音' : '正在采集麦克风';
+  } catch (error) { await stopCapture(); $('capture-state').textContent = '音源打开失败'; toast(error.message); }
+}
+function enqueueQuestion(question) {
+  if (!config.ai.ready) { toast('回答模型尚未接入，请在“接口与设置”中填写地址和模型名。'); return false; }
+  questionQueue.push(question); queueStatus(); runNextQuestion(); return true;
+}
+async function runNextQuestion() {
+  if (answering || !questionQueue.length) return;
+  answering = true; const question = questionQueue.shift(); queueStatus();
+  $('answer-empty')?.remove();
+  const article = document.createElement('article'); article.className = 'answer-item';
+  const tag = document.createElement('span'); tag.className = 'answer-tag'; tag.textContent = `${config.ai.model} · ${answerSkills.find(skill => skill.id === config.practice.answerSkill).name}`;
+  const title = document.createElement('h3'); title.textContent = question;
+  const body = document.createElement('div'); body.className = 'answer-body'; body.textContent = '等待模型返回…';
+  const status = document.createElement('div'); status.className = 'answer-meta'; status.textContent = '已提交问题';
+  article.append(tag, title, body, status); $('answers').prepend(article);
+  currentAnswer = { article, body, status, content: '' }; $('stop-answer').disabled = false;
+  try { await window.workbench.ask(question); }
+  catch (error) { finishAnswer({ type: 'error', message: error.message }); }
+}
+function finishAnswer(event) {
+  if (!currentAnswer) return;
+  if (event.type === 'done') {
+    currentAnswer.status.textContent = `已完成 · 首字 ${event.firstMs ?? '—'} ms · 总耗时 ${event.totalMs} ms`;
+    if (!currentAnswer.content) currentAnswer.body.textContent = '模型完成请求，但没有返回文字内容';
+  } else {
+    currentAnswer.status.textContent = event.message;
+    currentAnswer.article.classList.toggle('failed', event.type === 'error');
+    if (!currentAnswer.content) currentAnswer.body.textContent = event.type === 'cancelled' ? '本次回答已停止' : '没有取得回答';
+  }
+  currentAnswer = undefined; answering = false; $('stop-answer').disabled = true; runNextQuestion();
+}
+window.workbench.onAnswer(event => {
+  if (event.type === 'knowledge') {
+    if (currentAnswer) window.KnowledgeUI.showSources(currentAnswer.article, event);
+  } else if (event.type === 'delta' && currentAnswer) {
+    currentAnswer.content += event.delta; currentAnswer.body.textContent = currentAnswer.content;
+    currentAnswer.status.textContent = `生成中 · 首字 ${event.firstMs} ms`;
+  } else if (event.type !== 'delta') finishAnswer(event);
+});
+
+for (const button of document.querySelectorAll('[data-view]')) button.onclick = () => showView(button.dataset.view);
+$('open-settings').onclick = () => showView('settings');
+$('open-skills').onclick = () => showView('skills');
+$('capture').onclick = () => capture ? stopCapture() : startCapture($('source').value);
+$('self-test').onclick = () => startCapture('selftest');
+$('import-audio').onclick = () => {
+  if (captureBusy) { toast('请先停止当前采音，再导入音频'); return; }
+  if (!config.asr.ready) { toast('请先在接口设置中配置语音识别服务'); return; }
+  $('audio-file').click();
+};
+$('audio-file').onchange = async event => {
+  const file = event.target.files[0]; event.target.value = '';
+  if (!file) return;
+  let context;
+  $('import-audio').disabled = true;
+  try {
+    if (file.size > 12 * 1024 * 1024) throw new Error('WAV 文件不能超过 12 MB');
+    context = new AudioContext({ sampleRate: 16000 });
+    if (context.sampleRate !== 16000) throw new Error('当前设备无法建立 16 kHz 音频上下文');
+    const audio = await context.decodeAudioData(await file.arrayBuffer());
+    if (!audio.length || audio.duration > 30) throw new Error('请导入 30 秒内的有效 WAV 音频');
+    const mono = new Float32Array(audio.length);
+    for (let channel = 0; channel < audio.numberOfChannels; channel++) {
+      const samples = audio.getChannelData(channel);
+      for (let i = 0; i < samples.length; i++) mono[i] += samples[i] / audio.numberOfChannels;
+    }
+    const pcm = new Int16Array(mono.length);
+    for (let i = 0; i < mono.length; i++) {
+      const sample = Math.max(-1, Math.min(1, mono[i]));
+      pcm[i] = Math.round(sample * (sample < 0 ? 32768 : 32767));
+    }
+    newSegment(pcm.buffer, 'file');
+  } catch (error) { toast(`音频导入失败：${error.message}`); }
+  finally { if (context) await context.close(); $('import-audio').disabled = false; }
+};
+$('auto-ask').onchange = () => { config.practice.autoAsk = $('auto-ask').checked; };
+$('stop-answer').onclick = () => { questionQueue = []; queueStatus(); window.workbench.stopAnswer().catch(error => toast(error.message)); };
+$('question-form').onsubmit = event => {
+  event.preventDefault(); const question = $('question').value.trim();
+  if (!question) { toast('先输入一个问题'); return; }
+  if (enqueueQuestion(question)) $('question').value = '';
+};
+$('question').onkeydown = event => { if (event.ctrlKey && event.key === 'Enter') { event.preventDefault(); $('question-form').requestSubmit(); } };
+$('settings-form').onsubmit = async event => {
+  event.preventDefault();
+  if (captureBusy || answering || pendingTranscriptions) { toast('请先停止采音并等待当前请求结束，再保存设置'); return; }
+  const input = { practice: { ...config.practice, silenceMs: Number($('silence').value), threshold: Number($('threshold').value), autoAsk: $('auto-ask').checked } };
+  for (const kind of ['asr', 'ai']) input[kind] = { baseUrl: $(`${kind}-url`).value, model: $(`${kind}-model`).value, apiKey: $(`${kind}-key`).value };
+  input.asr.hotwords = $('asr-hotwords').value;
+  try { updateConfig(await window.workbench.saveConfig(input)); $('settings-result').textContent = '已保存到本机'; toast('设置已保存'); }
+  catch (error) { $('settings-result').textContent = error.message; toast(error.message); }
+};
+$('reset-settings').onclick = async () => {
+  if (captureBusy || answering || pendingTranscriptions) { toast('请先停止采音并等待当前请求结束'); return; }
+  try { updateConfig(await window.workbench.resetConfig()); $('settings-result').textContent = '已清空接口，恢复默认'; }
+  catch (error) { toast(error.message); }
+};
+$('system-prompt').oninput = () => {
+  customSystemPrompt = $('system-prompt').value;
+  $('skills-result').textContent = '尚未应用';
+};
+$('customize-skill').onclick = () => {
+  customSystemPrompt = $('system-prompt').value;
+  $('skill-custom').checked = true;
+  renderSkillPreview();
+  $('system-prompt').focus();
+};
+$('skills-form').onsubmit = async event => {
+  event.preventDefault();
+  const button = $('skills-form').querySelector('button[type="submit"]'); button.disabled = true;
+  try {
+    const practice = await window.workbench.saveAnswerSkill({ answerSkill: document.querySelector('input[name="answer-skill"]:checked').value, systemPrompt: customSystemPrompt });
+    updateAnswerStyle(practice);
+    toast('回答风格已应用，将用于后续问题');
+  } catch (error) { $('skills-result').textContent = error.message; toast(error.message); }
+  finally { button.disabled = false; }
+};
+window.workbench.getConfig().then(result => { answerSkills = result.answerSkills; buildSkillOptions(); updateConfig(result.config); window.KnowledgeUI.init(result.knowledge); $('config-path').textContent = result.configFile; $('version').textContent = `v${result.version}`; })
+  .catch(error => toast(`配置加载失败：${error.message}`));

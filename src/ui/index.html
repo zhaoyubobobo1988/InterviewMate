@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'none'">
+  <title>InterviewMate · 演练台</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="audio.js" defer></script>
+  <script src="knowledge.js" defer></script>
+  <script src="renderer.js" defer></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">✳</span><div><strong>演练台</strong><small>听见问题，练好回答</small></div></div>
+    <p class="nav-caption">你的练习空间</p>
+    <nav aria-label="主导航">
+      <button class="nav active" data-view="workspace"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M4 10h16M10 10v10"/></svg>练习工作台</button>
+      <button class="nav" data-view="skills"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z"/></svg>回答风格 Skill</button>
+      <button class="nav" data-view="knowledge"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5c-3-2-6-2-9-1v15c3-1 6-1 9 1 3-2 6-2 9-1V4c-3-1-6-1-9 1zM12 5v15"/></svg>知识库</button>
+      <button class="nav" data-view="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>接口与设置</button>
+    </nav>
+    <div class="sidebar-bottom"><div class="sidebar-note">每一次练习，<br>都离从容更近一点。</div><span class="local-dot"></span> 本地运行 <span id="version">v0.1.0</span></div>
+  </aside>
+  <main>
+    <section id="workspace" class="view">
+      <header class="page-header"><div><p class="breadcrumb">WORKSPACE / 练习空间</p><h1>把问题，练成自己的答案。</h1><p class="description">从一段声音，或一个好问题开始。</p></div><div class="header-actions"><button id="open-skills" class="button secondary">回答风格 <span aria-hidden="true">↗</span></button><button id="open-settings" class="button quiet">配置接口</button></div></header>
+      <div class="connection-strip"><span><i id="asr-dot"></i>语音识别 <strong id="asr-status">未接入</strong></span><span><i id="ai-dot"></i>回答模型 <strong id="ai-status">未接入</strong></span><span id="connection-note" class="connection-note">接口稍后配置，本地采音现在就能用</span></div>
+      <section class="capture-bar" aria-label="采音控制">
+        <label>采集音源<select id="source"><option value="microphone">麦克风</option><option value="system">系统声音（电脑播放）</option></select></label>
+        <button id="capture" class="button primary"><span class="record-dot"></span><span id="capture-label">开始采音</span></button>
+        <button id="self-test" class="button secondary">本地音频自检</button>
+        <button id="import-audio" class="button secondary" title="导入 30 秒内、最大 12 MB 的 WAV 音频进行识别">导入 WAV</button>
+        <input id="audio-file" type="file" accept=".wav,audio/wav" hidden>
+        <div class="capture-state"><span id="capture-state">等待开始</span><div class="meter" aria-label="输入音量"><div id="meter-fill"></div></div></div>
+        <label class="check-label"><input id="auto-ask" type="checkbox">识别后自动提问</label>
+      </section>
+      <div class="workspace-grid">
+        <section class="panel transcript-panel"><div class="panel-header"><h2>识别记录 <span id="segment-count">0</span></h2><span class="muted">按停顿分句</span></div><div id="segments" class="scroll-area"><div id="transcript-empty" class="empty-state"><svg viewBox="0 0 48 48" aria-hidden="true"><rect x="18" y="7" width="12" height="23" rx="6"/><path d="M12 23a12 12 0 0024 0M24 35v7M18 42h12"/></svg><h3>先听一个问题</h3><p>点击“开始采音”，或运行本地音频自检。<br>接入识别接口后，文字会出现在这里。</p></div></div><div class="panel-footer">16 kHz · 单声道 · 每帧 100 ms</div></section>
+        <section class="panel answer-panel"><div class="panel-header"><div class="answer-heading"><h2>回答工作区</h2><span id="workspace-skill" class="small-pill">自定义</span></div><button id="stop-answer" class="text-button" disabled>停止生成</button></div><div id="answers" class="scroll-area"><div id="answer-empty" class="empty-state"><span class="empty-spark" aria-hidden="true">✳</span><h3>让下一次回答，更从容。</h3><p>写下一个问题，或从左侧识别记录中提问。</p></div></div><form id="question-form" class="question-composer"><label class="sr-only" for="question">输入练习问题</label><textarea id="question" maxlength="20000" rows="3" placeholder="今天，想练习什么问题？"></textarea><div><span>Ctrl + Enter 提问</span><button id="ask" class="button primary" type="submit">发送问题 <span aria-hidden="true">↑</span></button></div></form></section>
+      </div>
+      <footer class="diagnostics"><span id="diagnostic-summary">尚未采音</span><span id="queue-status">没有等待中的任务</span></footer>
+    </section>
+    <section id="skills" class="view" hidden>
+      <header class="page-header"><div><p class="breadcrumb">SKILLS / 表达方式</p><h1>好答案，也有你的风格。</h1><p class="description">选一种表达方式，让回答更贴近此刻的需要。</p></div><span id="active-skill" class="status-pill">当前使用：自定义</span></header>
+      <form id="skills-form" class="skills-layout">
+        <fieldset class="skill-picker"><legend>回答风格 Skill</legend><p class="section-intro">四种内置风格，也可以由你定义。</p><div id="skill-options" class="skill-options"></div></fieldset>
+        <section class="skill-preview" aria-labelledby="skill-preview-title"><div class="preview-heading"><div><p class="eyebrow">风格预览</p><h2 id="skill-preview-title">自定义</h2></div><button id="customize-skill" class="button quiet" type="button">复制为自定义</button></div><p id="skill-description" class="preview-description"></p><label class="prompt-label" for="system-prompt">回答规则</label><textarea id="system-prompt" class="prompt-editor" maxlength="12000" rows="15" spellcheck="false" aria-describedby="skill-help"></textarea><p id="skill-help" class="field-note"></p><div class="skill-actions"><span id="skills-result" role="status"></span><button class="button primary" type="submit">应用此风格 <span aria-hidden="true">↗</span></button></div></section>
+      </form>
+    </section>
+    <section id="knowledge" class="view" hidden>
+      <header class="page-header"><div><p class="breadcrumb">LIBRARY / 个人资料</p><h1>让积累，成为回答的底气。</h1><p class="description">存下项目经历、学习笔记和参考资料，回答时随时用得上。</p></div><button id="kb-create" class="button primary">＋ 新建知识库</button></header>
+      <form id="kb-settings-form" class="kb-settings"><label><input id="kb-enabled" type="checkbox">回答时参考知识库</label><label>检索条数 <input id="kb-top-k" type="number" min="1" max="10" required value="5"></label><label><input id="kb-strict" type="checkbox">仅依据资料回答</label><button class="button secondary" type="submit">保存偏好</button><span id="kb-settings-status" role="status"></span></form>
+      <p class="kb-privacy">资料在本机解析并保存正文。开启参考后，提问时仅将匹配的片段发送给当前回答模型。</p>
+      <div class="kb-layout"><aside class="kb-collections"><h2>我的知识库 <span id="kb-count">0</span></h2><div id="kb-collection-list"></div></aside><section class="kb-content"><div class="kb-content-header"><div><h2 id="kb-name">从一份资料开始</h2><p id="kb-summary" class="field-note">直接导入文件，不用先建库。</p></div><div class="kb-actions"><button id="kb-rename" class="button quiet" type="button">重命名</button><button id="kb-remove" class="button quiet danger-text" type="button">删除知识库</button></div></div><div class="kb-document-toolbar"><button id="kb-import" class="button primary" type="button">导入第一份资料 ↗</button><button id="kb-note" class="button secondary" type="button">＋ 写一条资料</button><span>PDF · DOCX · Markdown · TXT，单文件 ≤ 20 MB</span></div><p id="kb-import-status" class="field-note" role="status"></p><div id="kb-documents" class="kb-documents"></div><p class="field-note">勾选的资料才参与检索。导入后可编辑提取的正文；扫描 PDF 请先做 OCR。</p></section></div>
+      <section class="kb-search-panel"><div><h2>试搜一个问题</h2><p class="field-note">按关键词匹配已启用的资料，先看看 AI 会拿到哪些片段。这里不会调用回答模型。</p></div><form id="kb-search-form" class="kb-search-form"><label class="sr-only" for="kb-query">知识库检索问题</label><input id="kb-query" placeholder="例如：我的项目为什么选择 Redis？" maxlength="20000" required><button class="button secondary" type="submit">检索资料</button></form><div id="kb-search-results"></div></section>
+      <dialog id="kb-collection-dialog" class="kb-dialog"><form id="kb-collection-form"><div class="dialog-heading"><h2 id="kb-collection-dialog-title">新建知识库</h2><button class="dialog-close" type="button" data-close-dialog="kb-collection-dialog" aria-label="关闭">×</button></div><label>知识库名称<input id="kb-collection-name" maxlength="80" required placeholder="例如：我的 RAG 项目"></label><div class="dialog-actions"><button class="button primary" type="submit">保存知识库</button></div></form></dialog>
+      <dialog id="kb-document-dialog" class="kb-dialog kb-document-dialog"><form id="kb-document-form"><div class="dialog-heading"><h2 id="kb-document-dialog-title">写一条资料</h2><button class="dialog-close" type="button" data-close-dialog="kb-document-dialog" aria-label="关闭">×</button></div><label>资料标题<input id="kb-document-title" maxlength="160" required placeholder="给资料起个容易找到的名字"></label><label>资料正文<textarea id="kb-document-text" rows="14" maxlength="500000" required placeholder="粘贴项目事实、技术笔记或你准备好的问答……"></textarea></label><div class="dialog-actions"><span id="kb-document-error" role="status"></span><button class="button primary" type="submit">保存资料</button></div></form></dialog>
+    </section>
+    <section id="settings" class="view" hidden>
+      <header class="page-header"><div><p class="breadcrumb">SETTINGS / 连接与偏好</p><h1>连接你的声音与灵感。</h1><p class="description">管理语音识别、回答模型，以及采音偏好。</p></div></header>
+      <form id="settings-form">
+        <div class="settings-grid">
+          <section class="settings-section"><div class="section-number">01 / LISTEN</div><h2>语音识别</h2><p class="muted">把听到的问题，变成清楚的文字。</p><label>接口根地址<input id="asr-url" type="url" placeholder="https://你的服务地址/v1"></label><label>识别模型名<input id="asr-model" placeholder="服务提供的模型标识"></label><label>API Key<input id="asr-key" type="password" autocomplete="off" placeholder="暂未配置"></label><p class="field-note">支持 OpenAI 兼容的 /audio/transcriptions 接口。</p><label>个人识别热词 <span class="optional-label">选填</span><textarea id="asr-hotwords" rows="4" maxlength="3000" spellcheck="false" placeholder="每行一个，也可以用逗号分隔。例如：&#10;滚珠丝杠，有限元分析，PLC，CNC"></textarea></label><p class="field-note">填写你的专业术语、缩写或姓名，最多 100 个。保存后随音频发送，不修改服务器公共词表。当前 服务端 接口支持；切换其他服务时需要该接口支持 prompt。</p></section>
+          <section class="settings-section"><div class="section-number">02</div><h2>AI 回答</h2><p class="muted">发送问题，接收逐步返回的回答。</p><label>接口根地址<input id="ai-url" type="url" placeholder="https://你的服务地址/v1"></label><label>回答模型名<input id="ai-model" placeholder="服务提供的模型标识"></label><label>API Key<input id="ai-key" type="password" autocomplete="off" placeholder="暂未配置"></label><p class="field-note">已支持 OpenAI 兼容的 /chat/completions 流式接口。</p></section>
+        </div>
+        <section class="practice-settings"><h2>采音偏好</h2><div class="settings-row"><label>断句静音窗口（毫秒）<input id="silence" type="number" min="250" max="2000" step="50" required></label><label>音量阈值<input id="threshold" type="number" min="0.001" max="0.2" step="0.001" required></label></div><p class="field-note">持续静音后提交一段音频。自动提问可在工作台开关；回答方式请到左侧“回答风格 Skill”选择。</p></section>
+        <div class="settings-actions"><button type="submit" class="button primary">保存设置</button><button id="reset-settings" type="button" class="button secondary">清空接口并恢复默认</button><span id="settings-result" role="status"></span></div><p class="config-path">本地配置：<span id="config-path"></span></p>
+      </form>
+    </section>
+    <div id="toast" class="toast" role="status" hidden></div>
+  </main>
+</body>
+</html>

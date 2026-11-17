@@ -1,0 +1,16 @@
+node_modules/
+local-data/
+logs/
+.env
+.env.*
+!.env.example
+*.local.json
+*.log
+*.tmp
+.venv/
+__pycache__/
+*.pyc
+server/qwen-asr/models/
+.DS_Store
+Thumbs.db
+.codegraph/

@@ -1,0 +1,11 @@
+{
+  "asr": { "baseUrl": "", "model": "", "apiKey": "", "hotwords": "" },
+  "ai": { "baseUrl": "", "model": "", "apiKey": "" },
+  "practice": {
+    "silenceMs": 500,
+    "threshold": 0.015,
+    "autoAsk": false,
+    "answerSkill": "interview",
+    "systemPrompt": "你是一位面试练习教练。请用中文直接回答问题，先给结论，再解释关键思路。涉及经历时不要编造用户背景。"
+  }
+}
