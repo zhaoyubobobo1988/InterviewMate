@@ -1,6 +1,6 @@
 {
   "asr": { "baseUrl": "", "model": "", "apiKey": "", "hotwords": "" },
-  "ai": { "baseUrl": "", "model": "", "apiKey": "" },
+  "ai": { "baseUrl": "", "model": "", "apiKey": "", "mode": "direct" },
   "practice": {
     "silenceMs": 500,
     "threshold": 0.015,

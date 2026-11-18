@@ -46,7 +46,7 @@ function chunksOf(text) {
   for (let start = 0; start < text.length;) {
     let end = Math.min(start + 900, text.length);
     if (end < text.length) {
-      const boundary = Math.max(text.lastIndexOf('\n', end), text.lastIndexOf('。', end));
+      const boundary = Math.max(text.lastIndexOf('\n', end - 1), text.lastIndexOf('。', end - 1));
       if (boundary > start + 500) end = boundary + 1;
     }
     chunks.push({ index: chunks.length + 1, text: text.slice(start, end) });
@@ -199,6 +199,17 @@ class KnowledgeStore {
   }
   search(question) { return searchKnowledge(this.state, question); }
   forAnswer(question) { return { enabled: this.state.settings.enabled, strict: this.state.settings.strict, sources: this.state.settings.enabled ? this.search(question) : [] }; }
+  forServer() {
+    const chunks = [];
+    if (this.state.settings.enabled) for (const collection of this.state.collections) {
+      if (!collection.enabled) continue;
+      for (const document of collection.documents) {
+        if (!document.enabled) continue;
+        for (const chunk of chunksOf(document.text)) chunks.push({ collectionId: collection.id, collectionName: collection.name, documentId: document.id, title: document.title, chunk: chunk.index, text: chunk.text });
+      }
+    }
+    return { ...this.state.settings, chunks };
+  }
 }
 
 module.exports = { KnowledgeStore, extractDocument, chunksOf, searchKnowledge, knowledgeMessages, MAX_FILE_BYTES, MAX_DOCUMENT_CHARS };

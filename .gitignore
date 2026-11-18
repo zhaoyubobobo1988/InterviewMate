@@ -11,6 +11,9 @@ logs/
 __pycache__/
 *.pyc
 server/qwen-asr/models/
+server/qwen-asr/users/*.json
+server/qwen-asr/users/*.tmp
+server/qwen-asr/credentials/
 .DS_Store
 Thumbs.db
 .codegraph/

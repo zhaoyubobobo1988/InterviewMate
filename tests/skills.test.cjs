@@ -40,7 +40,7 @@ test('实际主进程 Skill IPC 只改风格，四种内置与自定义规则真
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
   const initial = structuredClone(core.DEFAULT_CONFIG);
   initial.asr = { baseUrl: 'http://127.0.0.1:18085/v1', model: 'asr-test', apiKey: 'asr-test-key', hotwords: '' };
-  initial.ai = { baseUrl: `http://127.0.0.1:${server.address().port}/v1`, model: 'ai-test', apiKey: 'ai-test-key' };
+  initial.ai = { baseUrl: `http://127.0.0.1:${server.address().port}/v1`, model: 'ai-test', apiKey: 'ai-test-key', mode: 'direct' };
   initial.practice.systemPrompt = '用户自己的规则';
   const file = path.join(root, 'local-data/config.local.json');
   await core.saveConfig(file, initial);
@@ -64,7 +64,7 @@ test('实际主进程 Skill IPC 只改风格，四种内置与自定义规则真
     dialog: { showErrorBox(_title, message) { throw new Error(message); } },
   };
   vm.runInNewContext(await fs.readFile(path.join(__dirname, '../src/main.cjs'), 'utf8'), {
-    require: name => name === 'electron' ? electron : name === './core.cjs' ? core : name === './knowledge.cjs' ? require('../src/knowledge.cjs') : require(name),
+    require: name => name === 'electron' ? electron : name.startsWith('./') ? require(`../src/${name.slice(2)}`) : require(name),
     __dirname: path.join(root, 'src'), URL, Response, AbortController, console: { log() {}, error() {} },
   });
   await ready;

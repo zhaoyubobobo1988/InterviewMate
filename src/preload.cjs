@@ -15,7 +15,7 @@ contextBridge.exposeInMainWorld('workbench', {
   saveKnowledgeSettings: value => ipcRenderer.invoke('knowledge:settings', value),
   searchKnowledge: question => ipcRenderer.invoke('knowledge:search', question),
   resetConfig: () => ipcRenderer.invoke('config:reset'),
-  transcribe: pcm => ipcRenderer.invoke('audio:transcribe', { pcm }),
+  transcribe: (pcm, options) => ipcRenderer.invoke('audio:transcribe', { pcm, ...options }),
   ask: question => ipcRenderer.invoke('answer:start', { question }),
   stopAnswer: () => ipcRenderer.invoke('answer:stop'),
   onAnswer: callback => { const listener = (_event, value) => callback(value); ipcRenderer.on('answer:event', listener); return () => ipcRenderer.removeListener('answer:event', listener); },

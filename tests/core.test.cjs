@@ -93,6 +93,15 @@ test('中断流和接口错误不会伪装成成功回答', async t => {
   await assert.rejects(core.transcribe({ baseUrl: deniedUrl, model: 'test' }, Buffer.alloc(3200), new AbortController().signal), /HTTP 401/);
 });
 
+test('ASR 服务的容量和排队超时原因传到客户端', async t => {
+  const baseUrl = await server(t, (_request, response) => {
+    response.statusCode = 503;
+    response.setHeader('Content-Type', 'application/json');
+    response.end(JSON.stringify({ detail: { code: 'queue_deadline_exceeded', message: '语音请求等待超时，未开始识别' } }));
+  });
+  await assert.rejects(core.transcribe({ baseUrl, model: 'test' }, Buffer.alloc(3200), new AbortController().signal), /HTTP 503：语音请求等待超时/);
+});
+
 test('停止生成实际中断正在进行的网络请求', async t => {
   const baseUrl = await server(t, (_request, response) => { response.setHeader('Content-Type', 'text/event-stream'); response.write('data: {"choices":[{"delta":{"content":"开始"}}]}\n\n'); });
   const controller = new AbortController();

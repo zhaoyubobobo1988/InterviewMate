@@ -7,7 +7,7 @@ const SAMPLE_RATE = 16000;
 const MAX_AUDIO_BYTES = SAMPLE_RATE * 2 * 30;
 const DEFAULT_CONFIG = {
   asr: { baseUrl: '', model: '', apiKey: '', hotwords: '' },
-  ai: { baseUrl: '', model: '', apiKey: '' },
+  ai: { baseUrl: '', model: '', apiKey: '', mode: 'direct' },
   practice: {
     silenceMs: 500, threshold: 0.015, autoAsk: false, answerSkill: 'interview',
     systemPrompt: '你是一位面试练习教练。请用中文直接回答问题，先给结论，再解释关键思路。涉及经历时不要编造用户背景。',
@@ -45,8 +45,13 @@ function validateConfig(input) {
       provider.baseUrl = provider.baseUrl.replace(/\/+$/, '');
     }
     if (kind === 'asr') provider.hotwords = normalizeHotwords(value.hotwords);
+    if (kind === 'ai') {
+      provider.mode = value.mode ?? 'direct';
+      if (!['direct', 'server'].includes(provider.mode)) throw new Error('请选择有效的回答模式');
+    }
     result[kind] = provider;
   }
+  if (result.ai.mode === 'server' && result.asr.baseUrl && result.ai.baseUrl && result.asr.baseUrl !== result.ai.baseUrl) throw new Error('服务端回答模式的识别和回答地址应为同一个 InterviewMate 服务');
   const p = input.practice;
   if (!p || !Number.isInteger(p.silenceMs) || p.silenceMs < 250 || p.silenceMs > 2000) throw new Error('断句静音窗口应为 250–2000 毫秒');
   if (typeof p.threshold !== 'number' || !Number.isFinite(p.threshold) || p.threshold < 0.001 || p.threshold > 0.2) throw new Error('音量阈值应为 0.001–0.2');
@@ -101,7 +106,14 @@ async function transcribe(provider, pcm, signal) {
   body.append('response_format', 'json');
   if (provider.hotwords) body.append('prompt', `The following words may appear in the audio: ${provider.hotwords.split('\n').join(', ')}`);
   const response = await fetch(`${provider.baseUrl}/audio/transcriptions`, { method: 'POST', headers: headers(provider), body, signal });
-  if (!response.ok) throw new Error(`语音识别接口返回 HTTP ${response.status}`);
+  if (!response.ok) {
+    let message;
+    if (response.headers.get('content-type')?.includes('application/json')) {
+      const error = await response.json();
+      message = error.detail?.message;
+    }
+    throw new Error(`语音识别接口返回 HTTP ${response.status}${typeof message === 'string' ? `：${message}` : ''}`);
+  }
   const data = await response.json();
   if (typeof data.text !== 'string') throw new Error('语音识别接口没有返回 text 字段，请核对接口协议');
   return data.text;
