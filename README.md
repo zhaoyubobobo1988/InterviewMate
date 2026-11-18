@@ -51,7 +51,7 @@ npm start
 
 多台电脑共用一份语音服务，参见 [内网共享接入与并发检查](docs/intranet-sharing.md)。
 
-多用户鉴权、请求调度及推理扩容的调研与待实施方案，见 [多用户 ASR 调研](docs/multiuser-asr-research.md)。
+语音服务支持按用户限流和排队。可选的 vLLM 后端支持逐条返回，空出的推理位置立即补入下一条音频。 [启动配置与实测复跑](server/qwen-asr/README.md#vllm-连续批处理) · [多用户 ASR 调研](docs/multiuser-asr-research.md)
 
 实时语音的本地积压、短队列、准入与延迟验收，见 [实时等待管理方案](docs/realtime-scheduling-plan.md)。
 
