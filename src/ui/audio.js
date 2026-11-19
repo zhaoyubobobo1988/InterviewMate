@@ -37,7 +37,7 @@ class AudioCapture {
       if (this.stopping) return;
       this.segmenter.push(new Int16Array(data.pcm), data.rms);
       this.onFrame(data.rms, data.pcm.byteLength);
-      if (this.segmenter.longAudioMode && this.segmenter.frames.length >= 1800) this.onEnd('long-audio-limit');
+      if (this.segmenter.longAudioMode && this.segmenter.frames.length >= 3000) this.onEnd('long-audio-limit');
     };
     const mute = this.context.createGain(); mute.gain.value = 0;
     this.worklet.connect(mute).connect(this.context.destination);

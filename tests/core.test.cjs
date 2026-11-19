@@ -156,7 +156,7 @@ test('长音频保留起始静音，停止采音会提交剩余整段，纯静�
   assert.equal(parts.length, 1);
 });
 
-test('长音频达到三分钟时停止并提交一次，停止后不再收集已排队的帧', async () => {
+test('长音频达到五分钟时停止并提交一次，停止后不再收集已排队的帧', async () => {
   const context = {
     window: {}, Int16Array, Math, clearTimeout,
     AudioContext: class {
@@ -177,15 +177,15 @@ test('长音频达到三分钟时停止并提交一次，停止后不再收集�
   const capture = new context.window.AudioCapture({ threshold: 0.015, silenceMs: 500 }, () => {}, value => parts.push(value), reason => { endings.push(reason); void capture.stop(); });
   capture.segmenter.setLongAudioMode(true);
   await capture.prepare();
-  for (let i = 0; i < 1810; i++) capture.worklet.port.onmessage({ data: { rms: 0.1, pcm: new Int16Array(1600).buffer } });
+  for (let i = 0; i < 3010; i++) capture.worklet.port.onmessage({ data: { rms: 0.1, pcm: new Int16Array(1600).buffer } });
   assert.deepEqual(endings, ['long-audio-limit']);
   assert.equal(parts.length, 1);
-  assert.equal(parts[0].byteLength, 180 * 32000);
+  assert.equal(parts[0].byteLength, 300 * 32000);
   assert.equal(parts[0].byteLength, core.MAX_AUDIO_BYTES);
   assert.equal(capture.segmenter.frames.length, 0);
 });
 
-test('三分钟 PCM 作为一个 WAV 请求发出，不拆分或截断', async t => {
+test('五分钟 PCM 作为一个 WAV 请求发出，不拆分或截断', async t => {
   const pcm = Buffer.alloc(core.MAX_AUDIO_BYTES, 1);
   let requests = 0;
   const baseUrl = await server(t, async (request, response) => {

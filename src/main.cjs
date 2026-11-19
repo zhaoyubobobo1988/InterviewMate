@@ -115,7 +115,7 @@ app.whenReady().then(async () => {
     return { snapshot: knowledge.snapshot(), imported, errors };
   });
   handle('audio:transcribe', async input => {
-    if (!input || !(input.pcm instanceof ArrayBuffer) || !input.pcm.byteLength || input.pcm.byteLength > MAX_AUDIO_BYTES || input.pcm.byteLength % 2) throw new Error('音频必须为不超过 3 分钟的 16 kHz 单声道 Int16 PCM');
+    if (!input || !(input.pcm instanceof ArrayBuffer) || !input.pcm.byteLength || input.pcm.byteLength > MAX_AUDIO_BYTES || input.pcm.byteLength % 2) throw new Error('音频必须为不超过 5 分钟的 16 kHz 单声道 Int16 PCM');
     const provider = config.asr;
     if (!hasServiceConfig(provider)) throw new Error(SERVICE_REQUIRED);
     if (input.autoAnswer && (typeof input.id !== 'string' || input.id.length > 100)) throw new Error('无效的自动回答任务编号');

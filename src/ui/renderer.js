@@ -87,7 +87,7 @@ function onFrame(rms, bytes) {
   if (lastFrameAt !== undefined) { intervals.push(now - lastFrameAt); if (intervals.length > 100) intervals.shift(); }
   lastFrameAt = now;
   $('meter-fill').style.width = `${Math.min(100, rms * 600)}%`;
-  if (longAudioMode) $('capture-state').textContent = `整段收集中 · ${(capture.segmenter.frames.length / 10).toFixed(1)} / 180 秒`;
+  if (longAudioMode) $('capture-state').textContent = `整段收集中 · ${(capture.segmenter.frames.length / 10).toFixed(1)} / 300 秒`;
   const mean = intervals.length ? Math.round(intervals.reduce((a, b) => a + b, 0) / intervals.length) : '—';
   $('diagnostic-summary').textContent = `${captureSource === 'selftest' ? '本地自检' : '采音'} · ${frameCount} 帧 · ${(byteCount / 1024).toFixed(1)} KB · 帧到达间隔约 ${mean} ms`;
 }
@@ -126,7 +126,7 @@ function newSegment(pcm, source = captureSource) {
 }
 function updateAudioMode() {
   $('long-audio').setAttribute('aria-pressed', String(longAudioMode));
-  $('segmentation-mode').textContent = longAudioMode ? '再次点击按钮，提交整段 · 最长 3 分钟' : '按停顿分句';
+  $('segmentation-mode').textContent = longAudioMode ? '再次点击按钮，提交整段 · 最长 5 分钟' : '按停顿分句';
   if (captureBusy) $('capture-state').textContent = longAudioMode ? '整段收集中…' : captureSource === 'selftest' ? '自检中 · 不联网' : captureSource === 'system' ? '正在采集系统声音' : '正在采集麦克风';
 }
 async function stopCapture(reason) {
@@ -142,7 +142,7 @@ async function stopCapture(reason) {
     $('capture-state').textContent = captureSource === 'selftest' ? '自检完成' : '已停止';
     $('self-test').disabled = false; $('source').disabled = false; $('meter-fill').style.width = '0%';
     $('capture').disabled = false;
-    if (reason === 'long-audio-limit') toast('长音频已达到 3 分钟，已停止采音并整段提交。');
+    if (reason === 'long-audio-limit') toast('长音频已达到 5 分钟，已停止采音并整段提交。');
   }
 }
 async function startCapture(source) {
