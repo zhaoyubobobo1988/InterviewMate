@@ -1,9 +1,9 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const assert = require('node:assert/strict');
-const { loadConfig, transcribe } = require('../../src/core.cjs');
+const { loadConfig, transcribe } = require('../src/core.cjs');
 
-const root = path.resolve(__dirname, '../..');
+const root = path.resolve(__dirname, '..');
 
 function readPcm(wav) {
   assert.equal(wav.toString('ascii', 0, 4), 'RIFF');

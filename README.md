@@ -11,7 +11,7 @@ Windows 本地语音识别、知识库与 AI 面试练习工作台。接入自�
 - 独立“回答风格 Skill”页面：面试作答示范、简短直答、深入讲解、先答后补充及自定义。
 - 本地知识库：PDF、DOCX、Markdown、TXT 导入和手动录入，支持编辑、删除和启用范围。
 - 本地关键词检索、参考片段展示，以及仅依据资料回答的提示词模式。
-- 可选的 Qwen3-ASR-1.7B GPU 语音识别服务，位于 `server/qwen-asr/`。
+- 可接入独立部署的 Qwen3-ASR-1.7B GPU 语音识别服务。 [InterviewMate-Server](https://github.com/zhaoyubobobo1988/InterviewMate-Server)
 
 ## 本地启动
 
@@ -33,7 +33,7 @@ npm start
 
 语音识别根地址需要能访问 `/audio/transcriptions`，回答模型根地址需要能访问 `/chat/completions`。根据服务商要求填写根地址，例如以 `/v1` 结尾；不要重复填写完整接口路径。
 
-使用本项目服务端回答时，在“AI 回答 → 回答方式”选择“由 InterviewMate 服务端回答”，识别与回答填写相同服务地址和个人访问密钥。DeepSeek 密钥仅放在服务器 `.env`。流程、部署、验收和当前边界见 [服务端回答迁移](docs/server-answers.md)。
+使用本项目服务端回答时，在“AI 回答 → 回答方式”选择“由 InterviewMate 服务端回答”，识别与回答填写相同服务地址和个人访问密钥。DeepSeek 密钥仅放在服务器 `.env`。 [服务端回答协议与验收](https://github.com/zhaoyubobobo1988/InterviewMate-Server/blob/main/docs/server-answers.md)
 
 可以使用本项目的 Qwen3-ASR 服务，也可以接入兼容接口。个人热词使用 multipart `prompt` 发送，第三方服务是否支持该字段需要单独确认。没有填写热词时不发送该字段。
 
@@ -51,11 +51,11 @@ npm start
 
 多台电脑共用一份语音服务，参见 [内网共享接入与并发检查](docs/intranet-sharing.md)。
 
-语音服务支持按用户限流和排队。可选的 vLLM 后端支持逐条返回，空出的推理位置立即补入下一条音频。 [启动配置与实测复跑](server/qwen-asr/README.md#vllm-连续批处理) · [多用户 ASR 调研](docs/multiuser-asr-research.md)
+语音服务支持按用户限流和排队。可选的 vLLM 后端支持逐条返回，空出的推理位置立即补入下一条音频。 [启动配置与实测复跑](https://github.com/zhaoyubobobo1988/InterviewMate-Server/blob/main/README.md#vllm-连续批处理) · [多用户 ASR 调研](docs/multiuser-asr-research.md)
 
 实时语音的本地积压、短队列、准入与延迟验收，见 [实时等待管理方案](docs/realtime-scheduling-plan.md)。
 
-现有 Qwen 服务支持个人 Key、有界公平队列与音频合批。当前批次限额见 [服务配置](server/qwen-asr/README.md#多用户调度与个人-key)，初次部署与验证见 [多人调度部署记录](docs/multiuser-asr-deployment.md)。
+现有 Qwen 服务支持个人 Key、有界公平队列与音频合批。 [服务配置](https://github.com/zhaoyubobobo1988/InterviewMate-Server/blob/main/README.md#多用户调度与个人-key) · [多人调度部署记录](https://github.com/zhaoyubobobo1988/InterviewMate-Server/blob/main/docs/multiuser-asr-deployment.md)
 
 模型计算、排队与客户端传输的实测拆解，以及后续优化方向，见 [语音延迟诊断](docs/asr-latency-investigation.md)。
 
@@ -81,10 +81,12 @@ npm test
 ```powershell
 node scripts/test-ai.cjs
 node scripts/test-asr.cjs
+node scripts/verify-asr-client.cjs
+node scripts/test-server-answers.cjs
 .\node_modules\electron\dist\electron.exe scripts/verify-knowledge-runtime.cjs
 ```
 
-前两个脚本会调用已配置的真实服务，产生相应请求费用；最后一个仅验证本机 Electron 的 PDF、DOCX 解析，不调用模型。
+Node 脚本使用本机配置的真实服务，费用由所调用的服务决定。Electron 脚本在本机验证 PDF 和 DOCX 解析。
 
 ## 目录
 
@@ -92,7 +94,6 @@ node scripts/test-asr.cjs
 src/                    桌面主进程、接口适配、知识库和界面
 scripts/                检查与功能验证脚本
 tests/                  自动测试与自拟测试样本
-server/qwen-asr/         可选的 GPU 语音识别服务
 docs/                   使用、架构和逆向分析记录
 config.example.json     不含密钥的配置示例
 ```
