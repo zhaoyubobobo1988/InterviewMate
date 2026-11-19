@@ -3,19 +3,19 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { performance } = require('node:perf_hooks');
 const assert = require('node:assert/strict');
-const { loadConfig } = require('../src/core.cjs');
+const { loadConfig, hasServiceConfig } = require('../src/core.cjs');
 const { ServerAnswers } = require('../src/server-answers.cjs');
 
 (async () => {
   const root = path.resolve(__dirname, '..');
-  const config = await loadConfig(path.join(root, 'local-data/config.local.json'));
-  if (config.ai.mode !== 'server') throw new Error('请先配置服务端回答模式');
+  const { asr } = await loadConfig(path.join(root, 'local-data/config.local.json'));
+  if (!hasServiceConfig(asr)) throw new Error('请先配置 InterviewMate 服务和个人访问密钥');
   const client = new ServerAnswers();
   const context = {
     systemPrompt: '用中文自然口述，一两句话直接回答；不要编造经历。', styleName: '简短直答',
     knowledge: { enabled: true, strict: true, topK: 5, chunks: [{ collectionId: 'test-project', collectionName: '测试项目', documentId: 'test-redis', title: '纸鹤项目', chunk: 1, text: '纸鹤项目的 Redis 缓存有效期为 47 分钟。' }] },
   };
-  const report = { startedAt: new Date().toISOString(), endpoint: config.ai.baseUrl, tests: [] };
+  const report = { startedAt: new Date().toISOString(), endpoint: asr.baseUrl, tests: [] };
   async function run(name, invoke) {
     const start = performance.now(), events = [];
     await invoke(event => events.push({ ...event, clientMs: Math.round(performance.now() - start) }));
@@ -26,7 +26,7 @@ const { ServerAnswers } = require('../src/server-answers.cjs');
     report.tests.push(result);
     return result;
   }
-  const manual = await run('手动问题与知识来源', onEvent => client.answer(config.ai, context, '纸鹤项目 Redis 缓存有效期是多少？', onEvent, AbortSignal.timeout(90000)));
+  const manual = await run('手动问题与知识来源', onEvent => client.answer(asr, context, '纸鹤项目 Redis 缓存有效期是多少？', onEvent, AbortSignal.timeout(90000)));
   assert.match(manual.answer, /47/);
   assert.equal(manual.events.find(event => event.type === 'knowledge').sources[0].documentId, 'test-redis');
   const wav = await fs.readFile(path.join(root, 'tests/fixtures/question-1.wav'));
@@ -42,7 +42,7 @@ const { ServerAnswers } = require('../src/server-answers.cjs');
     offset = start + length + length % 2;
   }
   assert(pcm?.length);
-  const voice = await run('自动音频识别并回答', onEvent => client.voice(config.ai, { ...context, knowledge: { enabled: false, strict: false, topK: 5, chunks: [] } }, config.asr, pcm, onEvent, AbortSignal.timeout(90000)));
+  const voice = await run('自动音频识别并回答', onEvent => client.voice(asr, { ...context, knowledge: { enabled: false, strict: false, topK: 5, chunks: [] } }, pcm, onEvent, AbortSignal.timeout(90000)));
   assert.equal(voice.events[0].type, 'transcript');
   assert.match(voice.events[0].text, /列表|元组/);
   assert.match(voice.answer, /列表|元组/);

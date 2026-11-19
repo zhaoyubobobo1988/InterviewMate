@@ -33,14 +33,18 @@ test('实际主进程 Skill IPC 只改风格，四种内置与自定义规则真
   const server = http.createServer(async (request, response) => {
     const chunks = []; for await (const part of request) chunks.push(part);
     submitted.push({ route: request.url, auth: request.headers.authorization, body: JSON.parse(Buffer.concat(chunks)) });
+    if (request.url === '/v1/answer-context') {
+      response.setHeader('Content-Type', 'application/json');
+      response.end('{"contextId":"skill-context","ready":true}');
+      return;
+    }
     response.setHeader('Content-Type', 'text/event-stream');
-    response.end('data: {"choices":[{"delta":{"content":"测试答案"}}]}\n\ndata: [DONE]\n\n');
+    response.end('data: {"type":"delta","delta":"测试答案"}\n\ndata: {"type":"done"}\n\n');
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
   const initial = structuredClone(core.DEFAULT_CONFIG);
-  initial.asr = { baseUrl: 'http://127.0.0.1:18085/v1', model: 'asr-test', apiKey: 'asr-test-key', hotwords: '' };
-  initial.ai = { baseUrl: `http://127.0.0.1:${server.address().port}/v1`, model: 'ai-test', apiKey: 'ai-test-key', mode: 'direct' };
+  initial.asr = { baseUrl: `http://127.0.0.1:${server.address().port}/v1`, model: 'asr-test', apiKey: 'personal-test-key', hotwords: '' };
   initial.practice.systemPrompt = '用户自己的规则';
   const file = path.join(root, 'local-data/config.local.json');
   await core.saveConfig(file, initial);
@@ -76,7 +80,6 @@ test('实际主进程 Skill IPC 只改风格，四种内置与自定义规则真
     assert.equal(practice.answerSkill, skill.id);
     const saved = await core.loadConfig(file);
     assert.deepEqual(saved.asr, initial.asr);
-    assert.deepEqual(saved.ai, initial.ai);
     assert.equal(saved.practice.silenceMs, initial.practice.silenceMs);
     assert.equal(saved.practice.threshold, initial.practice.threshold);
     assert.equal(saved.practice.autoAsk, initial.practice.autoAsk);
@@ -86,13 +89,15 @@ test('实际主进程 Skill IPC 只改风格，四种内置与自定义规则真
     assert.equal((await done).type, 'done');
     await new Promise(resolve => setImmediate(resolve));
     const request = submitted.at(-1);
-    assert.equal(request.route, '/v1/chat/completions');
-    assert.equal(request.auth, 'Bearer ai-test-key');
-    assert.equal(request.body.messages[0].role, 'system');
-    assert.equal(request.body.messages[0].content, skill.id === 'custom' ? initial.practice.systemPrompt : skill.prompt);
-    assert.equal(request.body.messages[1].content, 'Redis 的了解');
+    const contextRequest = submitted.at(-2);
+    assert.equal(contextRequest.route, '/v1/answer-context');
+    assert.equal(contextRequest.auth, 'Bearer personal-test-key');
+    assert.equal(contextRequest.body.systemPrompt, skill.id === 'custom' ? initial.practice.systemPrompt : skill.prompt);
+    assert.equal(request.route, '/v1/answers');
+    assert.equal(request.auth, 'Bearer personal-test-key');
+    assert.deepEqual(request.body, { question: 'Redis 的了解', contextId: 'skill-context' });
   }
-  assert.equal(new Set(submitted.map(request => request.body.messages[0].content)).size, 5);
+  assert.equal(new Set(submitted.filter(request => request.route === '/v1/answer-context').map(request => request.body.systemPrompt)).size, 5);
   assert.equal(events.filter(event => event.type === 'done').length, 5);
   await assert.rejects(handlers.get('skills:save')(event, { answerSkill: 'invalid', systemPrompt: '' }), /有效的回答风格/);
   assert.equal((await core.loadConfig(file)).practice.answerSkill, 'custom');

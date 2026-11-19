@@ -89,14 +89,14 @@ class ServerAnswers {
     }), onEvent, signal);
   }
 
-  voice(provider, payload, asr, pcm, onEvent, signal) {
+  voice(provider, payload, pcm, onEvent, signal) {
     return this.run(provider, payload, 'audio/answers', contextId => {
       const body = new FormData();
       body.append('contextId', contextId);
-      body.append('model', asr.model);
+      body.append('model', provider.model);
       body.append('file', new Blob([pcmToWav(pcm)], { type: 'audio/wav' }), 'speech.wav');
       body.append('response_format', 'json');
-      if (asr.hotwords) body.append('prompt', `The following words may appear in the audio: ${asr.hotwords.split('\n').join(', ')}`);
+      if (provider.hotwords) body.append('prompt', `The following words may appear in the audio: ${provider.hotwords.split('\n').join(', ')}`);
       return { body };
     }, onEvent, signal);
   }

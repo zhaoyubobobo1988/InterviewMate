@@ -19,16 +19,19 @@ test('配置缺省、持久化、密钥不返回界面，以及无效配置显�
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'config.json');
   const config = await core.loadConfig(file);
-  assert.equal(core.publicConfig(config).ai.ready, false);
-  config.ai = { baseUrl: 'http://127.0.0.1:1234/v1/', model: 'test-model', apiKey: 'test-secret' };
+  assert.equal(config.asr.baseUrl, 'http://127.0.0.1:18085/v1');
+  assert.equal(config.asr.model, 'Qwen/Qwen3-ASR-1.7B');
+  assert.equal(core.publicConfig(config).asr.ready, false);
+  config.asr = { baseUrl: 'http://127.0.0.1:1234/v1/', model: 'test-model', apiKey: 'test-secret' };
   const checked = core.validateConfig(config);
-  assert.equal(checked.ai.baseUrl, 'http://127.0.0.1:1234/v1');
+  assert.equal(checked.asr.baseUrl, 'http://127.0.0.1:1234/v1');
   await core.saveConfig(file, checked);
-  assert.equal((await core.loadConfig(file)).ai.apiKey, 'test-secret');
+  assert.equal((await core.loadConfig(file)).asr.apiKey, 'test-secret');
   const visible = core.publicConfig(checked);
-  assert.equal(visible.ai.hasKey, true);
+  assert.equal(visible.asr.hasKey, true);
+  assert.equal(visible.asr.ready, true);
   assert(!JSON.stringify(visible).includes('test-secret'));
-  config.ai.baseUrl = 'file:///C:/Windows';
+  config.asr.baseUrl = 'file:///C:/Windows';
   assert.throws(() => core.validateConfig(config), /HTTP/);
   await fs.writeFile(file, '{broken');
   await assert.rejects(core.loadConfig(file), /无法读取本地配置/);
@@ -71,24 +74,7 @@ test('个人热词兼容旧配置、去重和持久化，并拒绝无效或超�
   assert.throws(() => core.normalizeHotwords('字'.repeat(3001)), /3000/);
 });
 
-test('AI 经本机 HTTP 流式返回，处理中文跨字节分块和 CRLF', async t => {
-  let submitted;
-  const baseUrl = await server(t, async (request, response) => {
-    const chunks = []; for await (const part of request) chunks.push(part);
-    submitted = JSON.parse(Buffer.concat(chunks)); response.setHeader('Content-Type', 'text/event-stream');
-    const payload = Buffer.from('data: {"choices":[{"delta":{"role":"assistant","content":""}}]}\r\n\r\ndata: {"choices":[{"delta":{"content":"列表可变，"}}]}\r\n\r\ndata: {"choices":[{"delta":{"content":"元组不可变。"},"finish_reason":"stop"}]}\r\n\r\ndata: [DONE]\r\n\r\n');
-    for (let i = 0; i < payload.length; i += 7) { response.write(payload.subarray(i, i + 7)); await new Promise(resolve => setTimeout(resolve, 1)); }
-    response.end();
-  });
-  const deltas = [];
-  await core.streamAnswer({ baseUrl, model: 'ai-test', apiKey: '' }, '有什么区别', '用中文回答', delta => deltas.push(delta), new AbortController().signal);
-  assert.deepEqual(deltas, ['列表可变，', '元组不可变。']);
-  assert.equal(submitted.model, 'ai-test'); assert.equal(submitted.stream, true); assert.equal(submitted.messages[1].content, '有什么区别');
-});
-
-test('中断流和接口错误不会伪装成成功回答', async t => {
-  const baseUrl = await server(t, async (_request, response) => { response.setHeader('Content-Type', 'text/event-stream'); response.end('data: {"choices":[{"delta":{"content":"未完成"}}]}\n\n'); });
-  await assert.rejects(core.streamAnswer({ baseUrl, model: 'test' }, '问题', '', () => {}, new AbortController().signal), /提前结束/);
+test('转写服务鉴权失败会显示 HTTP 状态', async t => {
   const deniedUrl = await server(t, (_request, response) => { response.statusCode = 401; response.end('private error body'); });
   await assert.rejects(core.transcribe({ baseUrl: deniedUrl, model: 'test' }, Buffer.alloc(3200), new AbortController().signal), /HTTP 401/);
 });
@@ -100,12 +86,6 @@ test('ASR 服务的容量和排队超时原因传到客户端', async t => {
     response.end(JSON.stringify({ detail: { code: 'queue_deadline_exceeded', message: '语音请求等待超时，未开始识别' } }));
   });
   await assert.rejects(core.transcribe({ baseUrl, model: 'test' }, Buffer.alloc(3200), new AbortController().signal), /HTTP 503：语音请求等待超时/);
-});
-
-test('停止生成实际中断正在进行的网络请求', async t => {
-  const baseUrl = await server(t, (_request, response) => { response.setHeader('Content-Type', 'text/event-stream'); response.write('data: {"choices":[{"delta":{"content":"开始"}}]}\n\n'); });
-  const controller = new AbortController();
-  await assert.rejects(core.streamAnswer({ baseUrl, model: 'test' }, '问题', '', () => controller.abort(), controller.signal), error => error.name === 'AbortError');
 });
 
 test('实际 Worklet 按 1600 采样分帧，输出有符号 16 位 PCM', async () => {

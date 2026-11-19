@@ -15,16 +15,41 @@ async function server(t, handler) {
   const instance = http.createServer((req, res) => { Promise.resolve(handler(req, res)).catch(error => res.destroy(error)); });
   await new Promise(resolve => instance.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => { instance.close(resolve); instance.closeAllConnections(); }));
-  return { baseUrl: `http://127.0.0.1:${instance.address().port}/v1`, model: 'deepseek-flash', apiKey: 'personal-key', mode: 'server' };
+  return { baseUrl: `http://127.0.0.1:${instance.address().port}/v1`, model: 'Qwen/Qwen3-ASR-1.7B', apiKey: 'personal-key', hotwords: 'MySQL\nRedis' };
 }
 async function body(req) { const chunks = []; for await (const part of req) chunks.push(part); return Buffer.concat(chunks); }
 
-test('服务端模式兼容旧配置并校验统一服务地址', () => {
-  const config = structuredClone(core.DEFAULT_CONFIG);
-  delete config.ai.mode;
-  assert.equal(core.validateConfig(config).ai.mode, 'direct');
-  config.ai.mode = 'server'; config.ai.baseUrl = 'http://127.0.0.1:18085/v1'; config.asr.baseUrl = 'http://elsewhere/v1';
-  assert.throws(() => core.validateConfig(config), /同一个/);
+test('旧服务端配置保存为单一连接，并保留同一地址的个人密钥', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'answers-migration-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, 'config.json');
+  const legacy = structuredClone(core.DEFAULT_CONFIG);
+  legacy.asr.hotwords = 'MySQL';
+  legacy.ai = { mode: 'server', baseUrl: `${legacy.asr.baseUrl}/`, apiKey: 'old-answer-service-key', model: 'ignored' };
+  await core.saveConfig(file, legacy);
+  const loaded = await core.loadConfig(file, { saveMigration: true });
+  assert.deepEqual(loaded.asr, { ...legacy.asr, apiKey: 'old-answer-service-key' });
+  assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')), { asr: loaded.asr, practice: legacy.practice });
+  legacy.asr.apiKey = 'preferred-asr-service-key';
+  await core.saveConfig(file, legacy);
+  assert.equal((await core.loadConfig(file)).asr.apiKey, 'preferred-asr-service-key');
+});
+
+test('旧直连配置保留个人设置，云端密钥不会带到 InterviewMate 服务', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'direct-migration-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, 'config.json');
+  const legacy = structuredClone(core.DEFAULT_CONFIG);
+  legacy.asr = { baseUrl: 'https://example.com/v1', model: 'old-asr', apiKey: 'old-asr-key', hotwords: 'CNC' };
+  legacy.ai = { baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash', apiKey: 'old-model-key' };
+  legacy.practice.answerSkill = 'custom';
+  await core.saveConfig(file, legacy);
+  const migrated = await core.loadConfig(file, { saveMigration: true });
+  assert.deepEqual(migrated, { asr: { ...core.DEFAULT_CONFIG.asr, hotwords: 'CNC' }, practice: legacy.practice });
+  assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')), migrated);
+  legacy.asr = { ...core.DEFAULT_CONFIG.asr, apiKey: 'current-personal-key' };
+  await core.saveConfig(file, legacy);
+  assert.equal((await core.loadConfig(file)).asr.apiKey, 'current-personal-key');
 });
 
 test('仅同步已启用资料，片段和本机检索保持同一编号与内容', async t => {
@@ -63,10 +88,11 @@ test('上下文只同步一次，重启丢失时只在未开始工作契约下�
     } else {
       audioRequests++; assert.equal(req.url, '/v1/audio/answers');
       assert(bytes.includes(Buffer.from('RIFF'))); assert(bytes.includes(Buffer.from('MySQL, Redis')));
+      assert(bytes.includes(Buffer.from('Qwen/Qwen3-ASR-1.7B')));
     }
     res.setHeader('Content-Type', 'text/event-stream');
     const events = [...(audioRequests ? [{ type: 'transcript', text: 'MySQL 是什么？', elapsedMs: 12 }] : []), { type: 'queued', question: 'MySQL 是什么？' }, { type: 'delta', delta: '关系型数据库' }, { type: 'done' }];
-    const stream = Buffer.from(events.map(sse).join(''));
+    const stream = Buffer.from(events.map(sse).join('').replaceAll('\n', '\r\n'));
     for (let i = 0; i < stream.length; i += 5) res.write(stream.subarray(i, i + 5));
     res.end();
   });
@@ -74,7 +100,7 @@ test('上下文只同步一次，重启丢失时只在未开始工作契约下�
   await client.answer(provider, payload, 'MySQL 是什么？', value => events.push(value), signal);
   await client.answer(provider, payload, 'MySQL 是什么？', () => {}, signal);
   assert.equal(contexts, 2); assert.equal(answers, 3);
-  await client.voice(provider, payload, { model: 'Qwen/Qwen3-ASR-1.7B', hotwords: 'MySQL\nRedis' }, Buffer.alloc(3200), value => events.push(value), signal);
+  await client.voice(provider, payload, Buffer.alloc(3200), value => events.push(value), signal);
   assert.equal(contexts, 2); assert.equal(audioRequests, 1); assert.equal(answers, 3);
   assert(events.some(event => event.type === 'transcript'));
   assert(events.some(event => event.delta === '关系型数据库'));
@@ -87,6 +113,7 @@ test('服务端错误和截断保持可见；取消实际关闭 HTTP 流', async
   const disconnected = new Promise(resolve => { closed = resolve; });
   const provider = await server(t, async (req, res) => {
     await body(req);
+    assert.equal(req.headers.authorization, 'Bearer personal-key');
     if (req.url.endsWith('answer-context')) { res.setHeader('Content-Type', 'application/json'); res.end('{"contextId":"ctx","ready":true}'); return; }
     res.setHeader('Content-Type', 'text/event-stream'); res.write(sse({ type: 'delta', delta: '首字' })); res.on('close', closed);
   });
@@ -106,8 +133,7 @@ test('实际主进程自动链路在识别返回后继续读答案，同时可�
     res.setHeader('Content-Type', 'text/event-stream');
     res.write(sse({ type: 'transcript', text: 'Redis 缓存？' }) + sse({ type: 'queued', question: 'Redis 缓存？' }));
   });
-  const config = structuredClone(core.DEFAULT_CONFIG); config.ai = provider;
-  config.asr = { ...config.asr, baseUrl: provider.baseUrl, model: 'asr', apiKey: provider.apiKey };
+  const config = { ...core.DEFAULT_CONFIG, asr: provider };
   await core.saveConfig(path.join(root, 'local-data/config.local.json'), config);
   const handlers = new Map(), events = []; let ready, window, cancelled;
   const stopped = new Promise(resolve => { cancelled = resolve; });
@@ -129,16 +155,18 @@ test('实际主进程自动链路在识别返回后继续读答案，同时可�
   const event = { sender: window.webContents, senderFrame: { url: 'workbench://app/index.html' } };
   for (const id of ['one', 'two']) {
     const result = await handlers.get('audio:transcribe')(event, { pcm: new ArrayBuffer(3200), autoAnswer: true, id });
-    assert.equal(result.text, 'Redis 缓存？'); assert.equal(result.serverAnswer, true);
+    assert.equal(result.text, 'Redis 缓存？');
   }
   assert.equal(audioCount, 2); assert.equal(contextCount, 1); assert(!events.some(item => item.type === 'done'));
   await handlers.get('answer:stop')(event);
   await stopped;
   assert.deepEqual(events.filter(item => item.type === 'cancelled').map(item => item.id).sort(), ['one', 'two']);
-  // Changing mode must not send a retained upstream credential to the other service.
-  const direct = structuredClone(config); direct.ai.mode = 'direct'; direct.ai.apiKey = 'deepseek-test-key';
-  await handlers.get('config:save')(event, direct);
-  const backToServer = structuredClone(config); backToServer.ai.apiKey = ''; backToServer.asr.apiKey = '';
-  await handlers.get('config:save')(event, backToServer);
-  assert.equal((await core.loadConfig(path.join(root, 'local-data/config.local.json'))).ai.apiKey, provider.apiKey);
+  const sameServer = { ...config, asr: { ...provider, apiKey: '' } };
+  assert.equal((await handlers.get('config:save')(event, sameServer)).asr.hasKey, true);
+  const changedServer = { ...config, asr: { ...provider, baseUrl: 'http://other.local/v1', apiKey: '' } };
+  const updated = await handlers.get('config:save')(event, changedServer);
+  assert.equal(updated.asr.hasKey, false);
+  assert.equal(updated.asr.ready, false);
+  await assert.rejects(handlers.get('answer:start')(event, { question: '问题' }), /个人访问密钥/);
+  await assert.rejects(handlers.get('audio:transcribe')(event, { pcm: new ArrayBuffer(3200) }), /个人访问密钥/);
 });

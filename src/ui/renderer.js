@@ -6,14 +6,6 @@ let toastTimer;
 let answerSkills = [], customSystemPrompt = '';
 const automaticAnswers = new Map();
 
-function updateAnswerMode() {
-  const server = $('ai-mode').value === 'server';
-  $('ai-help').textContent = server
-    ? '填写与语音识别相同的 InterviewMate 服务地址和个人访问密钥。首次切换留空可沿用识别密钥；DeepSeek 密钥由服务器管理。自动模式直接在服务器识别并回答。'
-    : '直接连接 OpenAI 兼容的 /chat/completions 流式接口。';
-  $('ai-model').readOnly = server;
-  if (server && !$('ai-model').value) $('ai-model').value = 'deepseek-flash';
-}
 function updateStopButton() { $('stop-answer').disabled = !answering && !automaticAnswers.size; }
 
 function toast(message) { $('toast').textContent = message; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').hidden = true; }, 6500); }
@@ -63,30 +55,25 @@ function buildSkillOptions() {
 }
 function updateConfig(value) {
   config = value;
-  for (const kind of ['asr', 'ai']) {
-    $(`${kind}-status`).textContent = config[kind].ready ? config[kind].model : '未接入';
-    $(`${kind}-dot`).classList.toggle('connected', config[kind].ready);
-    $(`${kind}-url`).value = config[kind].baseUrl;
-    $(`${kind}-model`).value = config[kind].model;
-    const keyInput = $(`${kind}-key`);
-    keyInput.value = '';
-    keyInput.placeholder = config[kind].hasKey ? '●●●●●●●●  已保存' : '暂未配置';
-    keyInput.dataset.keySaved = String(config[kind].hasKey);
-    keyInput.title = '留空保留原密钥；输入新密钥后保存可替换。';
-  }
+  const { asr } = config;
+  $('asr-status').textContent = asr.ready ? '已配置' : '待配置';
+  $('asr-dot').classList.toggle('connected', asr.ready);
+  $('asr-url').value = asr.baseUrl;
+  $('asr-model').value = asr.model;
+  const keyInput = $('asr-key');
+  keyInput.value = '';
+  keyInput.placeholder = asr.hasKey ? '●●●●●●●●  已保存' : '填写管理员提供的密钥';
+  keyInput.dataset.keySaved = String(asr.hasKey);
+  keyInput.title = '服务地址相同时，留空保存会保留密钥。更换地址后请填写对应的密钥。';
   $('silence').value = config.practice.silenceMs; $('threshold').value = config.practice.threshold;
-  $('asr-hotwords').value = config.asr.hotwords;
+  $('asr-hotwords').value = asr.hotwords;
   $('auto-ask').checked = config.practice.autoAsk;
-  $('ai-mode').value = config.ai.mode;
-  updateAnswerMode();
   updateAnswerStyle(config.practice);
-  $('connection-note').textContent = config.asr.ready
-    ? config.ai.ready ? '识别与回答接口已配置' : '识别接口已配置，回答模型待接入'
-    : config.ai.ready ? '回答模型已配置，语音识别待接入' : '接口稍后配置，本地采音现在就能用';
+  $('connection-note').textContent = asr.ready ? `转写模型 ${asr.model}` : '在接口与设置中填写服务地址、转写模型和个人访问密钥';
   const transcriptHint = $('transcript-empty')?.querySelector('p');
-  if (transcriptHint && config.asr.ready) transcriptHint.textContent = '选择音源开始采音，或导入 WAV 音频。识别文字会出现在这里。';
+  if (transcriptHint) transcriptHint.textContent = asr.ready ? '选择音源开始采音，或导入 WAV 音频。' : '接入服务后开始识别，也可以先运行本地音频自检。';
   const answerHint = $('answer-empty')?.querySelector('p');
-  if (answerHint && config.ai.ready) answerHint.textContent = '手动输入问题，或从识别记录中提问。勾选自动提问后，识别文字会自动交给回答模型。';
+  if (answerHint) answerHint.textContent = asr.ready ? '手动输入问题，或从识别记录中提问。开启自动提问后，服务端会在识别后生成回答。' : '在接口与设置中保存个人访问密钥后即可提问。';
 }
 function queueStatus() {
   const waitingAnswers = questionQueue.length + [...automaticAnswers.values()].filter(card => card.waiting).length;
@@ -117,7 +104,7 @@ function newSegment(pcm, source = captureSource) {
   text.textContent = '等待识别…'; pendingTranscriptions++; queueStatus();
   transcriptionQueue = transcriptionQueue.then(async () => {
     status.textContent = '正在请求语音识别';
-    const automatic = $('auto-ask').checked && config.ai.mode === 'server' && config.ai.ready;
+    const automatic = $('auto-ask').checked;
     const id = automatic ? crypto.randomUUID() : undefined;
     if (automatic) { const card = createAnswerCard('正在识别问题…'); card.automatic = true; automaticAnswers.set(id, card); updateStopButton(); }
     try {
@@ -127,7 +114,6 @@ function newSegment(pcm, source = captureSource) {
       if (result.text.trim()) {
         const ask = document.createElement('button'); ask.className = 'text-button'; ask.textContent = '用这句提问';
         ask.onclick = () => enqueueQuestion(result.text); item.append(ask);
-        if ($('auto-ask').checked && !result.serverAnswer) enqueueQuestion(result.text);
       }
     } catch (error) {
       text.textContent = '识别未完成'; status.textContent = error.message; item.classList.add('failed');
@@ -162,7 +148,7 @@ async function startCapture(source) {
   } catch (error) { await stopCapture(); $('capture-state').textContent = '音源打开失败'; toast(error.message); }
 }
 function enqueueQuestion(question) {
-  if (!config.ai.ready) { toast('回答模型尚未接入，请在“接口与设置”中填写地址和模型名。'); return false; }
+  if (!config.asr.ready) { toast('请先在“接口与设置”配置 InterviewMate 服务和个人访问密钥。'); return false; }
   questionQueue.push(question); queueStatus(); runNextQuestion(); return true;
 }
 async function runNextQuestion() {
@@ -175,7 +161,7 @@ async function runNextQuestion() {
 function createAnswerCard(question) {
   $('answer-empty')?.remove();
   const article = document.createElement('article'); article.className = 'answer-item';
-  const tag = document.createElement('span'); tag.className = 'answer-tag'; tag.textContent = `${config.ai.model} · ${answerSkills.find(skill => skill.id === config.practice.answerSkill).name}`;
+  const tag = document.createElement('span'); tag.className = 'answer-tag'; tag.textContent = `服务端 · ${answerSkills.find(skill => skill.id === config.practice.answerSkill).name}`;
   const title = document.createElement('h3'); title.textContent = question;
   const body = document.createElement('div'); body.className = 'answer-body'; body.textContent = '等待模型返回…';
   const status = document.createElement('div'); status.className = 'answer-meta'; status.textContent = '已提交问题';
@@ -219,12 +205,11 @@ window.workbench.onAnswer(event => {
 for (const button of document.querySelectorAll('[data-view]')) button.onclick = () => showView(button.dataset.view);
 $('open-settings').onclick = () => showView('settings');
 $('open-skills').onclick = () => showView('skills');
-$('ai-mode').onchange = updateAnswerMode;
 $('capture').onclick = () => capture ? stopCapture() : startCapture($('source').value);
 $('self-test').onclick = () => startCapture('selftest');
 $('import-audio').onclick = () => {
   if (captureBusy) { toast('请先停止当前采音，再导入音频'); return; }
-  if (!config.asr.ready) { toast('请先在接口设置中配置语音识别服务'); return; }
+  if (!config.asr.ready) { toast('请先在接口设置中配置 InterviewMate 服务和个人访问密钥'); return; }
   $('audio-file').click();
 };
 $('audio-file').onchange = async event => {
@@ -263,16 +248,16 @@ $('question').onkeydown = event => { if (event.ctrlKey && event.key === 'Enter')
 $('settings-form').onsubmit = async event => {
   event.preventDefault();
   if (captureBusy || answering || automaticAnswers.size || pendingTranscriptions) { toast('请先停止采音并等待当前请求结束，再保存设置'); return; }
-  const input = { practice: { ...config.practice, silenceMs: Number($('silence').value), threshold: Number($('threshold').value), autoAsk: $('auto-ask').checked } };
-  for (const kind of ['asr', 'ai']) input[kind] = { baseUrl: $(`${kind}-url`).value, model: $(`${kind}-model`).value, apiKey: $(`${kind}-key`).value };
-  input.asr.hotwords = $('asr-hotwords').value;
-  input.ai.mode = $('ai-mode').value;
+  const input = {
+    asr: { baseUrl: $('asr-url').value, model: $('asr-model').value, apiKey: $('asr-key').value, hotwords: $('asr-hotwords').value },
+    practice: { ...config.practice, silenceMs: Number($('silence').value), threshold: Number($('threshold').value), autoAsk: $('auto-ask').checked },
+  };
   try { updateConfig(await window.workbench.saveConfig(input)); $('settings-result').textContent = '已保存到本机'; toast('设置已保存'); }
   catch (error) { $('settings-result').textContent = error.message; toast(error.message); }
 };
 $('reset-settings').onclick = async () => {
   if (captureBusy || answering || automaticAnswers.size || pendingTranscriptions) { toast('请先停止采音并等待当前请求结束'); return; }
-  try { updateConfig(await window.workbench.resetConfig()); $('settings-result').textContent = '已清空接口，恢复默认'; }
+  try { updateConfig(await window.workbench.resetConfig()); $('settings-result').textContent = '已恢复默认设置，个人密钥已清空'; }
   catch (error) { toast(error.message); }
 };
 $('system-prompt').oninput = () => {

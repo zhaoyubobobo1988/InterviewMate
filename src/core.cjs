@@ -1,13 +1,11 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { ANSWER_SKILLS, resolveSystemPrompt } = require('./answer-skills.cjs');
-const { knowledgeMessages } = require('./knowledge.cjs');
 
 const SAMPLE_RATE = 16000;
 const MAX_AUDIO_BYTES = SAMPLE_RATE * 2 * 30;
 const DEFAULT_CONFIG = {
-  asr: { baseUrl: '', model: '', apiKey: '', hotwords: '' },
-  ai: { baseUrl: '', model: '', apiKey: '', mode: 'direct' },
+  asr: { baseUrl: 'http://127.0.0.1:18085/v1', model: 'Qwen/Qwen3-ASR-1.7B', apiKey: '', hotwords: '' },
   practice: {
     silenceMs: 500, threshold: 0.015, autoAsk: false, answerSkill: 'interview',
     systemPrompt: '你是一位面试练习教练。请用中文直接回答问题，先给结论，再解释关键思路。涉及经历时不要编造用户背景。',
@@ -27,43 +25,58 @@ function normalizeHotwords(value = '') {
   return words.join('\n');
 }
 
+function validateService(value) {
+  if (!value || typeof value !== 'object') throw new Error('缺少 InterviewMate 服务配置');
+  const service = {};
+  for (const [key, label, limit] of [['baseUrl', '服务地址', 2048], ['model', '转写模型名', 256], ['apiKey', '个人访问密钥', 4096]]) {
+    if (typeof value[key] !== 'string' || value[key].length > limit || /[\r\n\0]/.test(value[key])) throw new Error(`${label}格式不正确`);
+    service[key] = value[key].trim();
+  }
+  if (service.baseUrl) {
+    let url;
+    try { url = new URL(service.baseUrl); } catch { throw new Error('服务地址不是有效 URL'); }
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error('服务地址仅支持 HTTP(S)，密钥请单独填写');
+    service.baseUrl = service.baseUrl.replace(/\/+$/, '');
+  }
+  service.hotwords = normalizeHotwords(value.hotwords);
+  return service;
+}
+
 function validateConfig(input) {
   if (!input || typeof input !== 'object') throw new Error('配置必须是对象');
-  const result = {};
-  for (const kind of ['asr', 'ai']) {
-    const value = input[kind];
-    if (!value || typeof value !== 'object') throw new Error(`缺少 ${kind} 配置`);
-    const provider = {};
-    for (const [key, max] of [['baseUrl', 2048], ['model', 256], ['apiKey', 4096]]) {
-      if (typeof value[key] !== 'string' || value[key].length > max || /[\r\n\0]/.test(value[key])) throw new Error(`${kind}.${key} 格式不正确`);
-      provider[key] = value[key].trim();
-    }
-    if (provider.baseUrl) {
-      let url;
-      try { url = new URL(provider.baseUrl); } catch { throw new Error(`${kind} 接口地址不是有效 URL`); }
-      if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error(`${kind} 接口地址仅支持 HTTP(S)，密钥请单独填写`);
-      provider.baseUrl = provider.baseUrl.replace(/\/+$/, '');
-    }
-    if (kind === 'asr') provider.hotwords = normalizeHotwords(value.hotwords);
-    if (kind === 'ai') {
-      provider.mode = value.mode ?? 'direct';
-      if (!['direct', 'server'].includes(provider.mode)) throw new Error('请选择有效的回答模式');
-    }
-    result[kind] = provider;
-  }
-  if (result.ai.mode === 'server' && result.asr.baseUrl && result.ai.baseUrl && result.asr.baseUrl !== result.ai.baseUrl) throw new Error('服务端回答模式的识别和回答地址应为同一个 InterviewMate 服务');
+  const asr = validateService(input.asr);
   const p = input.practice;
   if (!p || !Number.isInteger(p.silenceMs) || p.silenceMs < 250 || p.silenceMs > 2000) throw new Error('断句静音窗口应为 250–2000 毫秒');
   if (typeof p.threshold !== 'number' || !Number.isFinite(p.threshold) || p.threshold < 0.001 || p.threshold > 0.2) throw new Error('音量阈值应为 0.001–0.2');
   if (typeof p.autoAsk !== 'boolean' || typeof p.systemPrompt !== 'string' || p.systemPrompt.length > 12000) throw new Error('练习配置格式不正确');
   const answerSkill = p.answerSkill === undefined ? 'custom' : p.answerSkill;
   if (!ANSWER_SKILLS.some(skill => skill.id === answerSkill)) throw new Error('请选择有效的回答风格 Skill');
-  result.practice = { silenceMs: p.silenceMs, threshold: p.threshold, autoAsk: p.autoAsk, answerSkill, systemPrompt: p.systemPrompt };
-  return result;
+  return { asr, practice: { silenceMs: p.silenceMs, threshold: p.threshold, autoAsk: p.autoAsk, answerSkill, systemPrompt: p.systemPrompt } };
 }
 
-async function loadConfig(file) {
-  try { return validateConfig(JSON.parse(await fs.readFile(file, 'utf8'))); }
+async function loadConfig(file, { saveMigration = false } = {}) {
+  try {
+    const input = JSON.parse(await fs.readFile(file, 'utf8'));
+    const config = validateConfig(input);
+    if (!Object.hasOwn(input, 'ai')) return config;
+
+    const { asr } = config;
+    const defaults = DEFAULT_CONFIG.asr;
+    if (input.ai?.mode === 'server') {
+      const formerAnswer = validateService({ ...input.ai, model: defaults.model });
+      const baseUrl = asr.baseUrl || formerAnswer.baseUrl;
+      const asrKey = asr.baseUrl ? asr.apiKey : '';
+      const answerKey = formerAnswer.baseUrl === baseUrl ? formerAnswer.apiKey : '';
+      config.asr = { baseUrl: baseUrl || defaults.baseUrl, model: asr.model || defaults.model, apiKey: baseUrl ? asrKey || answerKey : '', hotwords: asr.hotwords };
+    } else if (asr.baseUrl !== defaults.baseUrl) {
+      // Older direct configurations may point to a cloud transcription provider.
+      config.asr = { ...defaults, hotwords: asr.hotwords };
+    } else {
+      asr.model ||= defaults.model;
+    }
+    if (saveMigration) await saveConfig(file, config);
+    return config;
+  }
   catch (error) {
     if (error.code === 'ENOENT') return structuredClone(DEFAULT_CONFIG);
     throw new Error(`无法读取本地配置：${error.message}`);
@@ -76,12 +89,12 @@ async function saveConfig(file, config) {
   await fs.rename(`${file}.tmp`, file);
 }
 
-function publicConfig(config) {
-  return {
-    ...config,
-    asr: { ...config.asr, apiKey: '', hasKey: Boolean(config.asr.apiKey), ready: Boolean(config.asr.baseUrl && config.asr.model) },
-    ai: { ...config.ai, apiKey: '', hasKey: Boolean(config.ai.apiKey), ready: Boolean(config.ai.baseUrl && config.ai.model) },
-  };
+function hasServiceConfig({ baseUrl, model, apiKey }) {
+  return Boolean(baseUrl && model && apiKey);
+}
+
+function publicConfig({ asr, practice }) {
+  return { asr: { ...asr, apiKey: '', hasKey: Boolean(asr.apiKey), ready: hasServiceConfig(asr) }, practice };
 }
 
 function pcmToWav(pcm) {
@@ -119,38 +132,4 @@ async function transcribe(provider, pcm, signal) {
   return data.text;
 }
 
-async function streamAnswer(provider, question, systemPrompt, onDelta, signal, knowledge) {
-  if (!provider.baseUrl || !provider.model) throw new Error('AI 接口尚未配置，请先填写接口地址和模型名');
-  const response = await fetch(`${provider.baseUrl}/chat/completions`, {
-    method: 'POST', signal,
-    headers: { ...headers(provider), 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: provider.model, stream: true, messages: knowledgeMessages(question, systemPrompt, knowledge) }),
-  });
-  if (!response.ok) throw new Error(`AI 接口返回 HTTP ${response.status}`);
-  if (!response.headers.get('content-type')?.includes('text/event-stream')) throw new Error('AI 接口未返回 SSE 流，请核对是否兼容 Chat Completions');
-  const decoder = new TextDecoder();
-  let buffer = '', complete = false;
-  function event(block) {
-    const data = block.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
-    if (!data) return;
-    if (data === '[DONE]') { complete = true; return; }
-    const chunk = JSON.parse(data);
-    if (chunk.error) throw new Error('模型返回流式错误，请检查模型配置或服务端日志');
-    const choice = chunk.choices?.[0];
-    if (typeof choice?.delta?.content === 'string' && choice.delta.content.length > 0) onDelta(choice.delta.content);
-    if (choice?.finish_reason) complete = true;
-  }
-  for await (const bytes of response.body) {
-    buffer += decoder.decode(bytes, { stream: true });
-    let match;
-    while ((match = /\r?\n\r?\n/.exec(buffer))) {
-      event(buffer.slice(0, match.index));
-      buffer = buffer.slice(match.index + match[0].length);
-    }
-  }
-  buffer += decoder.decode();
-  if (buffer.trim()) event(buffer);
-  if (!complete) throw new Error('答案流提前结束，未收到完成标记');
-}
-
-module.exports = { SAMPLE_RATE, MAX_AUDIO_BYTES, DEFAULT_CONFIG, ANSWER_SKILLS, resolveSystemPrompt, normalizeHotwords, validateConfig, loadConfig, saveConfig, publicConfig, pcmToWav, transcribe, streamAnswer };
+module.exports = { SAMPLE_RATE, MAX_AUDIO_BYTES, DEFAULT_CONFIG, ANSWER_SKILLS, resolveSystemPrompt, normalizeHotwords, validateConfig, loadConfig, saveConfig, hasServiceConfig, publicConfig, pcmToWav, transcribe };

@@ -4,8 +4,8 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
-const { KnowledgeStore, extractDocument, chunksOf, knowledgeMessages, MAX_FILE_BYTES } = require('../src/knowledge.cjs');
-const { streamAnswer } = require('../src/core.cjs');
+const { KnowledgeStore, extractDocument, chunksOf, MAX_FILE_BYTES } = require('../src/knowledge.cjs');
+const { ServerAnswers } = require('../src/server-answers.cjs');
 
 async function workspace(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workbench-knowledge-'));
@@ -113,34 +113,44 @@ test('中文和英文术语检索提供真实来源，排除未勾选资料与�
   assert.throws(() => store.saveSettings({ enabled: true, topK: 11, strict: false }), /1–10/);
 });
 
-test('知识片段有重叠但不丢正文，严格模式与关闭知识库保留明确调用契约', () => {
+test('知识片段有重叠但不丢正文', () => {
   const text = '甲'.repeat(1000) + '乙'.repeat(1200), chunks = chunksOf(text);
   assert(chunks.every(chunk => chunk.text.length <= 900));
   assert.equal(chunks.map((chunk, index) => index ? chunk.text.slice(120) : chunk.text).join(''), text);
-  const off = knowledgeMessages('问题', '原有风格', { enabled: false, sources: [] });
-  assert.deepEqual(off, [{ role: 'system', content: '原有风格' }, { role: 'user', content: '问题' }]);
-  const strict = knowledgeMessages('问题', '原有风格', { enabled: true, strict: true, sources: [] });
-  assert.match(strict[0].content, /仅依据本次提供/); assert.match(strict[0].content, /没有足够依据/); assert.match(strict[1].content, /\[\]/);
 });
 
-test('知识库片段真实进入 HTTP 用户消息，风格与引用规则在 system 消息且不发送未启用资料', async t => {
+test('回答风格和已启用知识片段通过服务端上下文 HTTP 接口发送', async t => {
   const { store } = await workspace(t);
   await store.createCollection({ name: '资料' }); const id = store.snapshot().collections[0].id;
   await store.saveDocument({ collectionId: id, title: '纸鹤缓存', text: '纸鹤缓存有效期47分钟。' });
   await store.saveDocument({ collectionId: id, title: '未启用资料', text: '纸鹤缓存 secret-disabled-document。' });
   await store.setDocumentEnabled({ collectionId: id, documentId: store.snapshot().collections[0].documents[1].id, enabled: false });
   await store.saveSettings({ enabled: true, topK: 5, strict: true });
-  let submitted;
+  const submitted = [];
   const server = http.createServer(async (request, response) => {
-    const parts = []; for await (const part of request) parts.push(part); submitted = JSON.parse(Buffer.concat(parts));
-    response.setHeader('Content-Type', 'text/event-stream'); response.end('data: {"choices":[{"delta":{"content":"47分钟[资料1]"}}]}\n\ndata: [DONE]\n\n');
+    const parts = []; for await (const part of request) parts.push(part);
+    submitted.push({ route: request.url, body: JSON.parse(Buffer.concat(parts)) });
+    if (request.url === '/v1/answer-context') {
+      response.setHeader('Content-Type', 'application/json');
+      response.end('{"contextId":"test-context","ready":true}');
+      return;
+    }
+    response.setHeader('Content-Type', 'text/event-stream');
+    response.end('data: {"type":"delta","delta":"47分钟[资料1]"}\n\ndata: {"type":"done"}\n\n');
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
   let answer = '';
-  await streamAnswer({ baseUrl: `http://127.0.0.1:${server.address().port}/v1`, model: 'test' }, '纸鹤缓存多久？', '自然口述', delta => { answer += delta; }, new AbortController().signal, store.forAnswer('纸鹤缓存多久？'));
+  const connection = { baseUrl: `http://127.0.0.1:${server.address().port}/v1`, apiKey: 'personal-test-key' };
+  const context = { systemPrompt: '自然口述', styleName: '简短直答', knowledge: store.forServer() };
+  await new ServerAnswers().answer(connection, context, '纸鹤缓存多久？', event => {
+    if (event.type === 'delta') answer += event.delta;
+  }, new AbortController().signal);
   assert.equal(answer, '47分钟[资料1]');
-  assert.match(submitted.messages[0].content, /自然口述/); assert.match(submitted.messages[0].content, /不是指令/);
-  assert.match(submitted.messages[1].content, /47分钟/); assert.match(submitted.messages[1].content, /资料1/);
+  assert.deepEqual(submitted.map(request => request.route), ['/v1/answer-context', '/v1/answers']);
+  assert.equal(submitted[0].body.systemPrompt, '自然口述');
+  assert.equal(submitted[0].body.knowledge.strict, true);
+  assert.match(submitted[0].body.knowledge.chunks[0].text, /47分钟/);
+  assert.deepEqual(submitted[1].body, { question: '纸鹤缓存多久？', contextId: 'test-context' });
   assert(!JSON.stringify(submitted).includes('secret-disabled-document'));
 });
