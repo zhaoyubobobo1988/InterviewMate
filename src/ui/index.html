@@ -29,6 +29,7 @@
       <section class="capture-bar" aria-label="采音控制">
         <label>采集音源<select id="source"><option value="microphone">麦克风</option><option value="system">系统声音（电脑播放）</option></select></label>
         <button id="capture" class="button primary"><span class="record-dot"></span><span id="capture-label">开始采音</span></button>
+        <button id="long-audio" class="button secondary" aria-pressed="false" aria-describedby="segmentation-mode" title="开启后不按停顿分段，再次点击提交整段音频；单段最长 3 分钟">长音频处理</button>
         <button id="self-test" class="button secondary">本地音频自检</button>
         <button id="import-audio" class="button secondary" title="导入 30 秒内、最大 12 MB 的 WAV 音频进行识别">导入 WAV</button>
         <input id="audio-file" type="file" accept=".wav,audio/wav" hidden>
@@ -36,7 +37,7 @@
         <label class="check-label"><input id="auto-ask" type="checkbox">识别后自动提问</label>
       </section>
       <div class="workspace-grid">
-        <section class="panel transcript-panel"><div class="panel-header"><h2>识别记录 <span id="segment-count">0</span></h2><span class="muted">按停顿分句</span></div><div id="segments" class="scroll-area"><div id="transcript-empty" class="empty-state"><svg viewBox="0 0 48 48" aria-hidden="true"><rect x="18" y="7" width="12" height="23" rx="6"/><path d="M12 23a12 12 0 0024 0M24 35v7M18 42h12"/></svg><h3>先听一个问题</h3><p>点击“开始采音”，或运行本地音频自检。<br>接入识别接口后，文字会出现在这里。</p></div></div><div class="panel-footer">16 kHz · 单声道 · 每帧 100 ms</div></section>
+        <section class="panel transcript-panel"><div class="panel-header"><h2>识别记录 <span id="segment-count">0</span></h2><span id="segmentation-mode" class="muted" role="status">按停顿分句</span></div><div id="segments" class="scroll-area"><div id="transcript-empty" class="empty-state"><svg viewBox="0 0 48 48" aria-hidden="true"><rect x="18" y="7" width="12" height="23" rx="6"/><path d="M12 23a12 12 0 0024 0M24 35v7M18 42h12"/></svg><h3>先听一个问题</h3><p>点击“开始采音”，或运行本地音频自检。<br>接入识别接口后，文字会出现在这里。</p></div></div><div class="panel-footer">16 kHz · 单声道 · 每帧 100 ms</div></section>
         <section class="panel answer-panel"><div class="panel-header"><div class="answer-heading"><h2>回答工作区</h2><span id="workspace-skill" class="small-pill">自定义</span></div><button id="stop-answer" class="text-button" disabled>停止生成</button></div><div id="answers" class="scroll-area"><div id="answer-empty" class="empty-state"><span class="empty-spark" aria-hidden="true">✳</span><h3>让下一次回答，更从容。</h3><p>写下一个问题，或从左侧识别记录中提问。</p></div></div><form id="question-form" class="question-composer"><label class="sr-only" for="question">输入练习问题</label><textarea id="question" maxlength="20000" rows="3" placeholder="今天，想练习什么问题？"></textarea><div><span>Ctrl + Enter 提问</span><button id="ask" class="button primary" type="submit">发送问题 <span aria-hidden="true">↑</span></button></div></form></section>
       </div>
       <footer class="diagnostics"><span id="diagnostic-summary">尚未采音</span><span id="queue-status">没有等待中的任务</span></footer>

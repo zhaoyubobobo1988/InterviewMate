@@ -111,3 +111,93 @@ test('真实分句器按静音窗口切分，纯静音不产生上传片段', as
   assert.equal(parts.length, 0);
   push(0); assert.equal(parts.length, 1); assert.equal(parts[0].byteLength, 32000);
 });
+
+test('长音频跨越停顿和普通时长上限，只在手动结束时提交完整 PCM，随后恢复自动分段', async () => {
+  const context = { window: {}, Int16Array, Math };
+  vm.runInNewContext(await fs.readFile(path.join(__dirname, '../src/ui/audio.js'), 'utf8'), context);
+  const parts = [], expected = [];
+  const segmenter = new context.window.SpeechSegmenter({ threshold: 0.015, silenceMs: 500 }, value => parts.push(value));
+  const push = (value, rms) => {
+    const pcm = new Int16Array(1600).fill(value);
+    expected.push(...pcm);
+    segmenter.push(pcm, rms);
+  };
+  // 开启时保留已经采到、尚未提交的问句开头。
+  push(1, 0.1); push(2, 0.1);
+  segmenter.setLongAudioMode(true);
+  for (let i = 2; i < 1200; i++) push(i, i % 200 < 10 ? 0.1 : 0);
+  assert.equal(parts.length, 0, '两分钟和长停顿均不触发上传');
+  segmenter.setLongAudioMode(false);
+  assert.equal(parts.length, 1);
+  assert.deepEqual(new Int16Array(parts[0]), new Int16Array(expected), '每一帧及其顺序完整保留');
+  segmenter.setLongAudioMode(false);
+  assert.equal(parts.length, 1, '重复结束不会重复提交');
+  for (let i = 0; i < 3; i++) segmenter.push(new Int16Array(1600), 0.1);
+  for (let i = 0; i < 5; i++) segmenter.push(new Int16Array(1600), 0);
+  assert.equal(parts.length, 2, '结束长音频后恢复按静音自动提交');
+});
+
+test('长音频保留起始静音，停止采音会提交剩余整段，纯静音不上传', async () => {
+  const context = { window: {}, Int16Array, Math, clearTimeout };
+  vm.runInNewContext(await fs.readFile(path.join(__dirname, '../src/ui/audio.js'), 'utf8'), context);
+  const parts = [];
+  const capture = new context.window.AudioCapture({ threshold: 0.015, silenceMs: 500 }, () => {}, value => parts.push(value), () => {});
+  capture.segmenter.setLongAudioMode(true);
+  for (let i = 0; i < 400; i++) capture.segmenter.push(new Int16Array(1600), 0);
+  capture.segmenter.setLongAudioMode(false);
+  assert.equal(parts.length, 0);
+  capture.segmenter.setLongAudioMode(true);
+  for (let i = 0; i < 20; i++) capture.segmenter.push(new Int16Array(1600), 0);
+  for (let i = 0; i < 3; i++) capture.segmenter.push(new Int16Array(1600).fill(1000), 0.1);
+  await capture.stop();
+  assert.equal(parts.length, 1);
+  assert.equal(parts[0].byteLength, 23 * 3200);
+  await capture.stop();
+  assert.equal(parts.length, 1);
+});
+
+test('长音频达到三分钟时停止并提交一次，停止后不再收集已排队的帧', async () => {
+  const context = {
+    window: {}, Int16Array, Math, clearTimeout,
+    AudioContext: class {
+      sampleRate = 16000;
+      audioWorklet = { addModule: async () => {} };
+      createGain() { return { gain: {}, connect() {} }; }
+      async resume() {}
+      async close() { this.state = 'closed'; }
+    },
+    AudioWorkletNode: class {
+      port = {};
+      connect(node) { return node; }
+      disconnect() {}
+    },
+  };
+  vm.runInNewContext(await fs.readFile(path.join(__dirname, '../src/ui/audio.js'), 'utf8'), context);
+  const parts = [], endings = [];
+  const capture = new context.window.AudioCapture({ threshold: 0.015, silenceMs: 500 }, () => {}, value => parts.push(value), reason => { endings.push(reason); void capture.stop(); });
+  capture.segmenter.setLongAudioMode(true);
+  await capture.prepare();
+  for (let i = 0; i < 1810; i++) capture.worklet.port.onmessage({ data: { rms: 0.1, pcm: new Int16Array(1600).buffer } });
+  assert.deepEqual(endings, ['long-audio-limit']);
+  assert.equal(parts.length, 1);
+  assert.equal(parts[0].byteLength, 180 * 32000);
+  assert.equal(parts[0].byteLength, core.MAX_AUDIO_BYTES);
+  assert.equal(capture.segmenter.frames.length, 0);
+});
+
+test('三分钟 PCM 作为一个 WAV 请求发出，不拆分或截断', async t => {
+  const pcm = Buffer.alloc(core.MAX_AUDIO_BYTES, 1);
+  let requests = 0;
+  const baseUrl = await server(t, async (request, response) => {
+    requests++;
+    const chunks = []; for await (const part of request) chunks.push(part);
+    const body = Buffer.concat(chunks), start = body.indexOf(Buffer.from('RIFF'));
+    assert(start >= 0);
+    assert.equal(body.readUInt32LE(start + 40), pcm.length);
+    assert.deepEqual(body.subarray(start + 44, start + 44 + pcm.length), pcm);
+    response.setHeader('Content-Type', 'application/json');
+    response.end(JSON.stringify({ text: '一个完整的问题' }));
+  });
+  assert.equal(await core.transcribe({ baseUrl, model: 'test' }, pcm, new AbortController().signal), '一个完整的问题');
+  assert.equal(requests, 1);
+});

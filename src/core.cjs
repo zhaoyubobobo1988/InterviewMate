@@ -3,7 +3,7 @@ const path = require('node:path');
 const { ANSWER_SKILLS, resolveSystemPrompt } = require('./answer-skills.cjs');
 
 const SAMPLE_RATE = 16000;
-const MAX_AUDIO_BYTES = SAMPLE_RATE * 2 * 30;
+const MAX_AUDIO_BYTES = SAMPLE_RATE * 2 * 180;
 const DEFAULT_CONFIG = {
   asr: { baseUrl: 'http://127.0.0.1:18085/v1', model: 'Qwen/Qwen3-ASR-1.7B', apiKey: '', hotwords: '' },
   practice: {

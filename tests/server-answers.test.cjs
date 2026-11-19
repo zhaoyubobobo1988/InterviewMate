@@ -127,9 +127,12 @@ test('实际主进程自动链路在识别返回后继续读答案，同时可�
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   let contextCount = 0, audioCount = 0;
   const provider = await server(t, async (req, res) => {
-    await body(req);
+    const requestBody = await body(req);
     if (req.url.endsWith('answer-context')) { contextCount++; res.setHeader('Content-Type', 'application/json'); res.end('{"contextId":"ctx","ready":true}'); return; }
     assert.equal(req.url, '/v1/audio/answers'); audioCount++;
+    const wavStart = requestBody.indexOf(Buffer.from('RIFF'));
+    assert(wavStart >= 0);
+    assert.equal(requestBody.readUInt32LE(wavStart + 40), audioCount === 1 ? core.MAX_AUDIO_BYTES : 3200);
     res.setHeader('Content-Type', 'text/event-stream');
     res.write(sse({ type: 'transcript', text: 'Redis 缓存？' }) + sse({ type: 'queued', question: 'Redis 缓存？' }));
   });
@@ -153,8 +156,10 @@ test('实际主进程自动链路在识别返回后继续读答案，同时可�
   });
   await ready;
   const event = { sender: window.webContents, senderFrame: { url: 'workbench://app/index.html' } };
+  await assert.rejects(handlers.get('audio:transcribe')(event, { pcm: new ArrayBuffer(core.MAX_AUDIO_BYTES + 2) }), /3 分钟/);
+  await assert.rejects(handlers.get('audio:transcribe')(event, { pcm: new ArrayBuffer(3) }), /Int16 PCM/);
   for (const id of ['one', 'two']) {
-    const result = await handlers.get('audio:transcribe')(event, { pcm: new ArrayBuffer(3200), autoAnswer: true, id });
+    const result = await handlers.get('audio:transcribe')(event, { pcm: new ArrayBuffer(id === 'one' ? core.MAX_AUDIO_BYTES : 3200), autoAnswer: true, id });
     assert.equal(result.text, 'Redis 缓存？');
   }
   assert.equal(audioCount, 2); assert.equal(contextCount, 1); assert(!events.some(item => item.type === 'done'));

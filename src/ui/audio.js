@@ -1,12 +1,17 @@
 class SpeechSegmenter {
-  constructor(options, onSegment) { this.options = options; this.onSegment = onSegment; this.preRoll = []; this.frames = []; this.voiced = 0; this.silence = 0; }
+  constructor(options, onSegment) { this.options = options; this.onSegment = onSegment; this.preRoll = []; this.frames = []; this.voiced = 0; this.silence = 0; this.longAudioMode = false; }
+  setLongAudioMode(enabled) {
+    if (this.longAudioMode === enabled) return;
+    this.longAudioMode = enabled;
+    if (!enabled) this.flush();
+  }
   push(pcm, rms) {
     const speech = rms >= this.options.threshold;
-    if (!this.frames.length && !speech) { this.preRoll.push(pcm); if (this.preRoll.length > 2) this.preRoll.shift(); return; }
+    if (!this.longAudioMode && !this.frames.length && !speech) { this.preRoll.push(pcm); if (this.preRoll.length > 2) this.preRoll.shift(); return; }
     if (!this.frames.length) { this.frames = this.preRoll; this.preRoll = []; }
     this.frames.push(pcm);
     if (speech) { this.voiced++; this.silence = 0; } else this.silence += 100;
-    if (this.silence >= this.options.silenceMs || this.frames.length >= 280) this.flush();
+    if (!this.longAudioMode && (this.silence >= this.options.silenceMs || this.frames.length >= 280)) this.flush();
   }
   flush() {
     if (this.frames.length && this.voiced >= 2) {
@@ -29,8 +34,10 @@ class AudioCapture {
     await this.context.audioWorklet.addModule('workbench://app/pcm-worklet.js');
     this.worklet = new AudioWorkletNode(this.context, 'pcm-16k');
     this.worklet.port.onmessage = ({ data }) => {
-      this.onFrame(data.rms, data.pcm.byteLength);
+      if (this.stopping) return;
       this.segmenter.push(new Int16Array(data.pcm), data.rms);
+      this.onFrame(data.rms, data.pcm.byteLength);
+      if (this.segmenter.longAudioMode && this.segmenter.frames.length >= 1800) this.onEnd('long-audio-limit');
     };
     const mute = this.context.createGain(); mute.gain.value = 0;
     this.worklet.connect(mute).connect(this.context.destination);

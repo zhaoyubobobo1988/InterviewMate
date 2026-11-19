@@ -54,6 +54,7 @@ h3 { font-size: 15px; line-height: 1.7; margin: 0; font-weight: 600; }
 .primary:hover { background: var(--accent-hover); }
 .secondary { background: var(--surface); color: #63594d; border-color: #dcd5c8; }
 .secondary:hover { background: #f3f0e8; border-color: #bcae99; }
+#long-audio[aria-pressed="true"] { background: #fbf0e7; color: var(--accent); border-color: var(--accent); }
 .quiet { background: transparent; color: #7f705e; }
 .quiet:hover { background: #ede8df; }
 .connection-strip { display: flex; align-items: center; gap: 22px; font-size: 10px; margin-bottom: 18px; color: #8d8477; flex-wrap: wrap; }

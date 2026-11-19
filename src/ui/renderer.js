@@ -1,5 +1,6 @@
 const $ = id => document.getElementById(id);
 let config, capture, captureSource, captureBusy = false, stopping = false;
+let longAudioMode = false;
 let frameCount = 0, byteCount = 0, segmentCount = 0, lastFrameAt, intervals = [];
 let transcriptionQueue = Promise.resolve(), pendingTranscriptions = 0, questionQueue = [], answering = false, currentAnswer;
 let toastTimer;
@@ -86,6 +87,7 @@ function onFrame(rms, bytes) {
   if (lastFrameAt !== undefined) { intervals.push(now - lastFrameAt); if (intervals.length > 100) intervals.shift(); }
   lastFrameAt = now;
   $('meter-fill').style.width = `${Math.min(100, rms * 600)}%`;
+  if (longAudioMode) $('capture-state').textContent = `整段收集中 · ${(capture.segmenter.frames.length / 10).toFixed(1)} / 180 秒`;
   const mean = intervals.length ? Math.round(intervals.reduce((a, b) => a + b, 0) / intervals.length) : '—';
   $('diagnostic-summary').textContent = `${captureSource === 'selftest' ? '本地自检' : '采音'} · ${frameCount} 帧 · ${(byteCount / 1024).toFixed(1)} KB · 帧到达间隔约 ${mean} ms`;
 }
@@ -122,29 +124,39 @@ function newSegment(pcm, source = captureSource) {
     finally { pendingTranscriptions--; queueStatus(); }
   });
 }
-async function stopCapture() {
+function updateAudioMode() {
+  $('long-audio').setAttribute('aria-pressed', String(longAudioMode));
+  $('segmentation-mode').textContent = longAudioMode ? '再次点击按钮，提交整段 · 最长 3 分钟' : '按停顿分句';
+  if (captureBusy) $('capture-state').textContent = longAudioMode ? '整段收集中…' : captureSource === 'selftest' ? '自检中 · 不联网' : captureSource === 'system' ? '正在采集系统声音' : '正在采集麦克风';
+}
+async function stopCapture(reason) {
   if (!capture || stopping) return;
   stopping = true;
+  $('long-audio').disabled = true;
   try { await capture.stop(); }
   catch (error) { toast(error.message); }
   finally {
     capture = undefined; captureBusy = false; stopping = false;
+    longAudioMode = false; updateAudioMode(); $('long-audio').disabled = false;
     $('capture-label').textContent = '开始采音'; $('capture').classList.remove('recording');
     $('capture-state').textContent = captureSource === 'selftest' ? '自检完成' : '已停止';
     $('self-test').disabled = false; $('source').disabled = false; $('meter-fill').style.width = '0%';
     $('capture').disabled = false;
+    if (reason === 'long-audio-limit') toast('长音频已达到 3 分钟，已停止采音并整段提交。');
   }
 }
 async function startCapture(source) {
   if (captureBusy) return;
   captureBusy = true; captureSource = source; frameCount = 0; byteCount = 0; lastFrameAt = undefined; intervals = [];
-  $('source').disabled = true; $('self-test').disabled = true; $('capture').disabled = true;
+  $('source').disabled = true; $('self-test').disabled = true; $('capture').disabled = true; $('long-audio').disabled = true;
   $('capture-state').textContent = source === 'selftest' ? '正在进行本地自检…' : '正在打开音源…';
   capture = new window.AudioCapture(config.practice, onFrame, newSegment, stopCapture);
+  capture.segmenter.setLongAudioMode(longAudioMode);
   try {
     if (source === 'selftest') await capture.selfTest(); else await capture.start(source);
     $('capture').disabled = false; $('capture-label').textContent = '停止采音'; $('capture').classList.add('recording');
     $('capture-state').textContent = source === 'selftest' ? '自检中 · 不联网' : source === 'system' ? '正在采集系统声音' : '正在采集麦克风';
+    updateAudioMode(); $('long-audio').disabled = false;
   } catch (error) { await stopCapture(); $('capture-state').textContent = '音源打开失败'; toast(error.message); }
 }
 function enqueueQuestion(question) {
@@ -206,6 +218,11 @@ for (const button of document.querySelectorAll('[data-view]')) button.onclick = 
 $('open-settings').onclick = () => showView('settings');
 $('open-skills').onclick = () => showView('skills');
 $('capture').onclick = () => capture ? stopCapture() : startCapture($('source').value);
+$('long-audio').onclick = () => {
+  longAudioMode = !longAudioMode;
+  capture?.segmenter.setLongAudioMode(longAudioMode);
+  updateAudioMode();
+};
 $('self-test').onclick = () => startCapture('selftest');
 $('import-audio').onclick = () => {
   if (captureBusy) { toast('请先停止当前采音，再导入音频'); return; }
