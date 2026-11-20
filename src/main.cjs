@@ -171,6 +171,14 @@ app.whenReady().then(async () => {
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown' || !input.control || input.alt || input.shift || input.meta) return;
+    if (input.key !== 'ArrowUp' && input.key !== 'ArrowDown') return;
+    event.preventDefault();
+    const opacityPercent = Math.round(window.getOpacity() * 100);
+    const step = input.key === 'ArrowUp' ? -10 : 10;
+    window.setOpacity(Math.max(20, Math.min(100, opacityPercent + step)) / 100);
+  });
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.webContents.on('render-process-gone', (_event, details) => console.error('页面进程退出:', details.reason));
   window.once('ready-to-show', () => window.show());

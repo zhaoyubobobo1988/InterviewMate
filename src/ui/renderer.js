@@ -215,6 +215,21 @@ window.workbench.onAnswer(event => {
 });
 
 for (const button of document.querySelectorAll('[data-view]')) button.onclick = () => showView(button.dataset.view);
+const sidebarToggle = $('sidebar-toggle');
+sidebarToggle.onclick = () => {
+  const collapsed = document.body.classList.toggle('sidebar-collapsed');
+  const label = collapsed ? '展开左侧导航' : '收起左侧导航';
+  sidebarToggle.setAttribute('aria-expanded', String(!collapsed));
+  sidebarToggle.setAttribute('aria-label', label);
+  sidebarToggle.title = label;
+};
+const workspaceOverview = $('workspace-overview');
+const overviewToggle = $('workspace-overview-toggle');
+overviewToggle.onclick = () => {
+  workspaceOverview.hidden = !workspaceOverview.hidden;
+  overviewToggle.setAttribute('aria-expanded', String(!workspaceOverview.hidden));
+  overviewToggle.textContent = workspaceOverview.hidden ? '展开顶部' : '收起顶部';
+};
 $('open-settings').onclick = () => showView('settings');
 $('open-skills').onclick = () => showView('skills');
 const privacyToggle = $('window-privacy');
