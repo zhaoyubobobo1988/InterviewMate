@@ -24,7 +24,7 @@
   </aside>
   <main>
     <section id="workspace" class="view">
-      <header class="page-header"><div><p class="breadcrumb">WORKSPACE / 练习空间</p><h1>把问题，练成自己的答案。</h1><p class="description">从一段声音，或一个好问题开始。</p></div><div class="header-actions"><button id="open-skills" class="button secondary">回答风格 <span aria-hidden="true">↗</span></button><button id="open-settings" class="button quiet">配置接口</button></div></header>
+      <header class="page-header"><div><p class="breadcrumb">WORKSPACE / 练习空间</p><h1>把问题，练成自己的答案。</h1><p class="description">采音或导入 WAV，识别问题并生成 AI 回答。</p></div><div class="header-actions"><button id="open-skills" class="button secondary">回答风格 <span aria-hidden="true">↗</span></button><button id="open-settings" class="button quiet">配置接口</button></div></header>
       <div class="connection-strip"><span><i id="asr-dot"></i>InterviewMate 服务 <strong id="asr-status">待配置</strong></span><span id="connection-note" class="connection-note">在接口与设置中填写个人访问密钥</span></div>
       <section class="capture-bar" aria-label="采音控制">
         <label>采集音源<select id="source"><option value="microphone">麦克风</option><option value="system">系统声音（电脑播放）</option></select></label>
@@ -38,7 +38,12 @@
       </section>
       <div class="workspace-grid">
         <section class="panel transcript-panel"><div class="panel-header"><h2>识别记录 <span id="segment-count">0</span></h2><span id="segmentation-mode" class="muted" role="status">按停顿分句</span></div><div id="segments" class="scroll-area"><div id="transcript-empty" class="empty-state"><svg viewBox="0 0 48 48" aria-hidden="true"><rect x="18" y="7" width="12" height="23" rx="6"/><path d="M12 23a12 12 0 0024 0M24 35v7M18 42h12"/></svg><h3>先听一个问题</h3><p>点击“开始采音”，或运行本地音频自检。<br>接入识别接口后，文字会出现在这里。</p></div></div><div class="panel-footer">16 kHz · 单声道 · 每帧 100 ms</div></section>
-        <section class="panel answer-panel"><div class="panel-header"><div class="answer-heading"><h2>回答工作区</h2><span id="workspace-skill" class="small-pill">自定义</span></div><button id="stop-answer" class="text-button" disabled>停止生成</button></div><div id="answers" class="scroll-area"><div id="answer-empty" class="empty-state"><span class="empty-spark" aria-hidden="true">✳</span><h3>让下一次回答，更从容。</h3><p>写下一个问题，或从左侧识别记录中提问。</p></div></div><form id="question-form" class="question-composer"><label class="sr-only" for="question">输入练习问题</label><textarea id="question" maxlength="20000" rows="3" placeholder="今天，想练习什么问题？"></textarea><div><span>Ctrl + Enter 提问</span><button id="ask" class="button primary" type="submit">发送问题 <span aria-hidden="true">↑</span></button></div></form></section>
+        <section class="panel answer-panel">
+          <div class="panel-header"><div class="answer-heading"><h2>回答工作区</h2><span id="workspace-skill" class="small-pill">自定义</span></div><button id="stop-answer" class="text-button" disabled>停止生成</button></div>
+          <div id="answers" class="scroll-area">
+            <div id="answer-empty" class="empty-state"><span class="empty-spark" aria-hidden="true">✳</span><h3>等待语音问题</h3><p>在“接口与设置”中配置服务，识别语音后即可生成回答。</p></div>
+          </div>
+        </section>
       </div>
       <footer class="diagnostics"><span id="diagnostic-summary">尚未采音</span><span id="queue-status">没有等待中的任务</span></footer>
     </section>

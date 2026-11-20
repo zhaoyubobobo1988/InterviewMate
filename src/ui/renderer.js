@@ -74,7 +74,7 @@ function updateConfig(value) {
   const transcriptHint = $('transcript-empty')?.querySelector('p');
   if (transcriptHint) transcriptHint.textContent = asr.ready ? '选择音源开始采音，或导入 WAV 音频。' : '接入服务后开始识别，也可以先运行本地音频自检。';
   const answerHint = $('answer-empty')?.querySelector('p');
-  if (answerHint) answerHint.textContent = asr.ready ? '手动输入问题，或从识别记录中提问。开启自动提问后，服务端会在识别后生成回答。' : '在接口与设置中保存个人访问密钥后即可提问。';
+  if (answerHint) answerHint.textContent = asr.ready ? '开启「识别后自动提问」，或识别后在左侧点击「用这句提问」。' : '在“接口与设置”中配置服务，识别语音后即可生成回答。';
 }
 function queueStatus() {
   const waitingAnswers = questionQueue.length + [...automaticAnswers.values()].filter(card => card.waiting).length;
@@ -160,8 +160,8 @@ async function startCapture(source) {
   } catch (error) { await stopCapture(); $('capture-state').textContent = '音源打开失败'; toast(error.message); }
 }
 function enqueueQuestion(question) {
-  if (!config.asr.ready) { toast('请先在“接口与设置”配置 InterviewMate 服务和个人访问密钥。'); return false; }
-  questionQueue.push(question); queueStatus(); runNextQuestion(); return true;
+  if (!config.asr.ready) { toast('请先在“接口与设置”配置 InterviewMate 服务和个人访问密钥。'); return; }
+  questionQueue.push(question); queueStatus(); runNextQuestion();
 }
 async function runNextQuestion() {
   if (answering || !questionQueue.length) return;
@@ -256,12 +256,6 @@ $('audio-file').onchange = async event => {
 };
 $('auto-ask').onchange = () => { config.practice.autoAsk = $('auto-ask').checked; };
 $('stop-answer').onclick = () => { questionQueue = []; queueStatus(); window.workbench.stopAnswer().catch(error => toast(error.message)); };
-$('question-form').onsubmit = event => {
-  event.preventDefault(); const question = $('question').value.trim();
-  if (!question) { toast('先输入一个问题'); return; }
-  if (enqueueQuestion(question)) $('question').value = '';
-};
-$('question').onkeydown = event => { if (event.ctrlKey && event.key === 'Enter') { event.preventDefault(); $('question-form').requestSubmit(); } };
 $('settings-form').onsubmit = async event => {
   event.preventDefault();
   if (captureBusy || answering || automaticAnswers.size || pendingTranscriptions) { toast('请先停止采音并等待当前请求结束，再保存设置'); return; }

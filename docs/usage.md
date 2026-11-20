@@ -4,7 +4,7 @@
 
 接入 服务端 时，先连接内网或 VPN。进入“接口与设置”，保留预填的服务根地址 `http://127.0.0.1:18085/v1` 和转写模型 `Qwen/Qwen3-ASR-1.7B`，填写个人访问密钥并保存。已保存的密钥显示为黑点。留空保存且服务地址相同会沿用密钥，更换地址时需要填写对应密钥。
 
-语音识别和 AI 回答共用这套连接。服务端管理回答模型及 DeepSeek 密钥。开启“识别后自动提问”会在识别后自动生成答案，也可以点击“用这句提问”或手动输入问题。[InterviewMate-Server](https://github.com/zhaoyubobobo1988/InterviewMate-Server)
+语音识别和 AI 回答共用这套连接。服务端管理回答模型及 DeepSeek 密钥。开启“识别后自动提问”会在识别后自动生成答案，也可以在识别记录中点击“用这句提问”。[InterviewMate-Server](https://github.com/zhaoyubobobo1988/InterviewMate-Server)
 
 ## 采音
 
