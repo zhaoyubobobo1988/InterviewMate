@@ -71,7 +71,15 @@ app.whenReady().then(async () => {
       callback({ video: sources[0], audio: 'loopback' });
     } catch (error) { console.error('系统音频采集失败:', error.message); callback(null); }
   });
-  handle('config:get', () => ({ config: publicConfig(config), answerSkills: ANSWER_SKILLS, knowledge: knowledge.snapshot(), configFile, version: app.getVersion() }));
+  handle('config:get', () => ({
+    config: publicConfig(config), answerSkills: ANSWER_SKILLS, knowledge: knowledge.snapshot(), configFile, version: app.getVersion(),
+    windowPrivacy: window.isContentProtected(),
+  }));
+  handle('window:privacy', enabled => {
+    if (typeof enabled !== 'boolean') throw new Error('窗口隐私设置无效');
+    window.setContentProtection(enabled);
+    return window.isContentProtected();
+  });
   handle('config:save', async input => {
     const next = validateConfig(input);
     if (!next.asr.apiKey && next.asr.baseUrl === config.asr.baseUrl) next.asr.apiKey = config.asr.apiKey;

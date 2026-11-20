@@ -217,6 +217,14 @@ window.workbench.onAnswer(event => {
 for (const button of document.querySelectorAll('[data-view]')) button.onclick = () => showView(button.dataset.view);
 $('open-settings').onclick = () => showView('settings');
 $('open-skills').onclick = () => showView('skills');
+const privacyToggle = $('window-privacy');
+privacyToggle.onchange = async () => {
+  const enabled = privacyToggle.checked;
+  privacyToggle.disabled = true;
+  try { privacyToggle.checked = await window.workbench.setWindowPrivacy(enabled); }
+  catch (error) { privacyToggle.checked = !enabled; toast(`窗口隐私切换失败：${error.message}`); }
+  finally { privacyToggle.disabled = false; }
+};
 $('capture').onclick = () => capture ? stopCapture() : startCapture($('source').value);
 $('long-audio').onclick = () => {
   longAudioMode = !longAudioMode;
@@ -291,5 +299,13 @@ $('skills-form').onsubmit = async event => {
   } catch (error) { $('skills-result').textContent = error.message; toast(error.message); }
   finally { button.disabled = false; }
 };
-window.workbench.getConfig().then(result => { answerSkills = result.answerSkills; buildSkillOptions(); updateConfig(result.config); window.KnowledgeUI.init(result.knowledge); $('config-path').textContent = result.configFile; $('version').textContent = `v${result.version}`; })
+window.workbench.getConfig().then(result => {
+  answerSkills = result.answerSkills;
+  buildSkillOptions(); updateConfig(result.config);
+  window.KnowledgeUI.init(result.knowledge);
+  $('config-path').textContent = result.configFile;
+  $('version').textContent = `v${result.version}`;
+  privacyToggle.checked = result.windowPrivacy;
+  privacyToggle.disabled = false;
+})
   .catch(error => toast(`配置加载失败：${error.message}`));

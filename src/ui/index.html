@@ -24,7 +24,14 @@
   </aside>
   <main>
     <section id="workspace" class="view">
-      <header class="page-header"><div><p class="breadcrumb">WORKSPACE / 练习空间</p><h1>把问题，练成自己的答案。</h1><p class="description">采音或导入 WAV，识别问题并生成 AI 回答。</p></div><div class="header-actions"><button id="open-skills" class="button secondary">回答风格 <span aria-hidden="true">↗</span></button><button id="open-settings" class="button quiet">配置接口</button></div></header>
+      <header class="page-header">
+        <div><p class="breadcrumb">WORKSPACE / 练习空间</p><h1>把问题，练成自己的答案。</h1><p class="description">采音或导入 WAV，识别问题并生成 AI 回答。</p></div>
+        <div class="header-actions">
+          <label class="button secondary" title="让支持的截屏、录屏和屏幕共享跳过此窗口"><input id="window-privacy" type="checkbox" disabled>窗口隐私</label>
+          <button id="open-skills" class="button secondary">回答风格 <span aria-hidden="true">↗</span></button>
+          <button id="open-settings" class="button quiet">配置接口</button>
+        </div>
+      </header>
       <div class="connection-strip"><span><i id="asr-dot"></i>InterviewMate 服务 <strong id="asr-status">待配置</strong></span><span id="connection-note" class="connection-note">在接口与设置中填写个人访问密钥</span></div>
       <section class="capture-bar" aria-label="采音控制">
         <label>采集音源<select id="source"><option value="microphone">麦克风</option><option value="system">系统声音（电脑播放）</option></select></label>

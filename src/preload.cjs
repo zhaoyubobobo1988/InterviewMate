@@ -1,6 +1,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('workbench', {
   getConfig: () => ipcRenderer.invoke('config:get'),
+  setWindowPrivacy: enabled => ipcRenderer.invoke('window:privacy', enabled),
   saveConfig: value => ipcRenderer.invoke('config:save', value),
   saveAnswerSkill: value => ipcRenderer.invoke('skills:save', value),
   getKnowledge: () => ipcRenderer.invoke('knowledge:get'),

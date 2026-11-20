@@ -58,7 +58,7 @@ test('实际主进程 Skill IPC 只改风格，四种内置与自定义规则真
         send(_channel, value) { events.push(value); if (value.type === 'done' || value.type === 'error') finish(value); },
       };
     }
-    once() {} on() {} isDestroyed() { return false; } async loadURL() {}
+    once() {} on() {} isDestroyed() { return false; } isContentProtected() { return false; } async loadURL() {}
   }
   const electron = {
     app: { setName() {}, setPath() {}, on() {}, getVersion: () => 'test', quit() {}, whenReady: () => ({ then(action) { ready = Promise.resolve().then(action); return ready; } }) },
