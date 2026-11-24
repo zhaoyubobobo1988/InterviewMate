@@ -55,6 +55,20 @@ test('ASR 请求真实经过本机 HTTP，发送标准 WAV 和模型字段', asy
   assert(!requestBody.includes(Buffer.from('name="prompt"')));
 });
 
+test('HTTP 转写接收旧服务的请求编号，并检测回传的题目编号冲突', async t => {
+  const result = { text: 'Redis 为什么快？', request_id: 'asr-1' };
+  const baseUrl = await server(t, (request, response) => {
+    request.resume();
+    response.setHeader('Content-Type', 'application/json');
+    response.end(JSON.stringify(result));
+  });
+  const provider = { baseUrl, model: 'asr-test' };
+  const transcribe = () => core.transcribeResult(provider, Buffer.alloc(3200), undefined, 'question-1');
+  assert.deepEqual(await transcribe(), result);
+  result.question_id = 'question-2';
+  await assert.rejects(transcribe, /题目编号不匹配/);
+});
+
 test('个人热词兼容旧配置、去重和持久化，并拒绝无效或超量词表', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'workbench-hotwords-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));

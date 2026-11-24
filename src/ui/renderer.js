@@ -91,13 +91,45 @@ function onFrame(rms, bytes) {
   const mean = intervals.length ? Math.round(intervals.reduce((a, b) => a + b, 0) / intervals.length) : '—';
   $('diagnostic-summary').textContent = `${captureSource === 'selftest' ? '本地自检' : '采音'} · ${frameCount} 帧 · ${(byteCount / 1024).toFixed(1)} KB · 帧到达间隔约 ${mean} ms`;
 }
-function newSegment(pcm, source = captureSource) {
+function transcriptCard(source, bytes) {
   $('transcript-empty')?.remove(); segmentCount++; $('segment-count').textContent = segmentCount;
   const item = document.createElement('article'); item.className = 'transcript-item';
   const heading = document.createElement('div'); heading.className = 'item-meta';
-  heading.textContent = `${source === 'selftest' ? '自检音频' : source === 'file' ? '音频文件' : source === 'system' ? '系统声音' : '麦克风'} · ${(pcm.byteLength / 32000).toFixed(1)} 秒`;
+  const label = source === 'selftest' ? '自检音频' : source === 'file' ? '音频文件' : source === 'system' ? '系统声音' : '麦克风';
+  heading.textContent = `${label} · ${(bytes / 32000).toFixed(1)} 秒`;
   const text = document.createElement('p'); const status = document.createElement('span'); status.className = 'item-status';
   item.append(heading, text, status); $('segments').prepend(item);
+  return { item, text, status };
+}
+function showTranscription({ item, text, status }, result) {
+  text.textContent = result.text || '这一段没有识别到文字';
+  status.textContent = `识别完成 · 提交后 ${result.elapsedMs} ms`;
+  if (result.text.trim()) {
+    const ask = document.createElement('button'); ask.className = 'text-button'; ask.textContent = '用这句提问';
+    ask.onclick = () => enqueueQuestion(result.text, result.requestId); item.append(ask);
+  }
+}
+function openAutomaticAnswer(id) {
+  const card = createAnswerCard('正在识别问题…', id);
+  card.status.textContent = '等待语音识别';
+  automaticAnswers.set(id, card);
+  updateStopButton();
+}
+function startAutomaticAnswer(id, result) {
+  const card = automaticAnswers.get(id);
+  if (!card) return;
+  if (!result.text.trim()) {
+    finishCard(id, { type: 'done', skipped: true });
+    return;
+  }
+  card.title.textContent = result.text;
+  card.status.textContent = '已识别 · 正在提交回答';
+  window.workbench.ask(result.text, { id, requestId: result.requestId })
+    .catch(error => finishCard(id, { type: 'error', message: error.message }));
+}
+function newSegment(pcm, source = captureSource) {
+  const card = transcriptCard(source, pcm.byteLength);
+  const { item, text, status } = card;
   if (source === 'selftest' || !config.asr.ready) {
     text.textContent = source === 'selftest' ? '本地分帧与断句自检片段' : '已采集到音频片段';
     status.textContent = source === 'selftest' ? '仅本地处理，未发送接口' : '语音识别未接入，片段未上传';
@@ -107,19 +139,15 @@ function newSegment(pcm, source = captureSource) {
   transcriptionQueue = transcriptionQueue.then(async () => {
     status.textContent = '正在请求语音识别';
     const automatic = $('auto-ask').checked;
-    const id = automatic ? crypto.randomUUID() : undefined;
-    if (automatic) { const card = createAnswerCard('正在识别问题…'); card.automatic = true; automaticAnswers.set(id, card); updateStopButton(); }
+    const id = crypto.randomUUID();
+    if (automatic) openAutomaticAnswer(id);
     try {
-      const result = await window.workbench.transcribe(pcm, { autoAnswer: automatic, id });
-      text.textContent = result.text || '这一段没有识别到文字';
-      status.textContent = `识别完成 · 接口耗时 ${result.elapsedMs} ms`;
-      if (result.text.trim()) {
-        const ask = document.createElement('button'); ask.className = 'text-button'; ask.textContent = '用这句提问';
-        ask.onclick = () => enqueueQuestion(result.text); item.append(ask);
-      }
+      const result = await window.workbench.transcribe(pcm, { id });
+      showTranscription(card, result);
+      startAutomaticAnswer(id, result);
     } catch (error) {
       text.textContent = '识别未完成'; status.textContent = error.message; item.classList.add('failed');
-      if (automaticAnswers.has(id)) { completeCard(automaticAnswers.get(id), { type: 'error', message: error.message }); automaticAnswers.delete(id); updateStopButton(); }
+      finishCard(id, { type: 'error', message: error.message });
     }
     finally { pendingTranscriptions--; queueStatus(); }
   });
@@ -159,30 +187,41 @@ async function startCapture(source) {
     updateAudioMode(); $('long-audio').disabled = false;
   } catch (error) { await stopCapture(); $('capture-state').textContent = '音源打开失败'; toast(error.message); }
 }
-function enqueueQuestion(question) {
+function enqueueQuestion(question, requestId) {
   if (!config.asr.ready) { toast('请先在“接口与设置”配置 InterviewMate 服务和个人访问密钥。'); return; }
-  questionQueue.push(question); queueStatus(); runNextQuestion();
+  questionQueue.push({ question, requestId }); queueStatus(); runNextQuestion();
 }
 async function runNextQuestion() {
   if (answering || !questionQueue.length) return;
-  answering = true; const question = questionQueue.shift(); queueStatus();
-  currentAnswer = createAnswerCard(question); updateStopButton();
-  try { await window.workbench.ask(question); }
-  catch (error) { finishAnswer({ type: 'error', message: error.message }); }
+  answering = true;
+  const { question, requestId } = questionQueue.shift();
+  const id = crypto.randomUUID();
+  queueStatus();
+  currentAnswer = createAnswerCard(question, id);
+  updateStopButton();
+  try { await window.workbench.ask(question, { id, requestId }); }
+  catch (error) { finishCard(id, { type: 'error', message: error.message }); }
 }
-function createAnswerCard(question) {
+function createAnswerCard(question, id) {
   $('answer-empty')?.remove();
   const article = document.createElement('article'); article.className = 'answer-item';
   const tag = document.createElement('span'); tag.className = 'answer-tag'; tag.textContent = `服务端 · ${answerSkills.find(skill => skill.id === config.practice.answerSkill).name}`;
   const title = document.createElement('h3'); title.textContent = question;
   const body = document.createElement('div'); body.className = 'answer-body'; body.textContent = '等待模型返回…';
   const status = document.createElement('div'); status.className = 'answer-meta'; status.textContent = '已提交问题';
-  article.append(tag, title, body, status); $('answers').prepend(article);
-  return { article, tag, title, body, status, content: '' };
+  const cancel = document.createElement('button');
+  cancel.className = 'text-button'; cancel.textContent = '停止此题';
+  cancel.onclick = () => {
+    window.workbench.stopAnswer(id).catch(error => toast(error.message));
+    finishCard(id, { type: 'cancelled', message: '已停止生成' });
+  };
+  article.append(tag, title, body, status, cancel); $('answers').prepend(article);
+  return { id, article, tag, title, body, status, cancel, content: '' };
 }
 function completeCard(card, event) {
+  card.cancel.remove();
   if (event.type === 'done') {
-    card.status.textContent = event.skipped ? '未识别到问题，已跳过回答' : `已完成 · ${card.automatic ? '音频提交→首字' : '首字'} ${event.firstMs ?? '—'} ms · 总耗时 ${event.totalMs} ms`;
+    card.status.textContent = event.skipped ? '未识别到问题，已跳过回答' : `已完成 · 回答请求→首字 ${event.firstMs ?? '—'} ms · 回答耗时 ${event.totalMs} ms`;
     if (!card.content) card.body.textContent = event.skipped ? '这一段没有识别到文字' : '模型完成请求，但没有返回文字内容';
   } else {
     card.status.textContent = event.message;
@@ -190,13 +229,23 @@ function completeCard(card, event) {
     if (!card.content) card.body.textContent = event.type === 'cancelled' ? '本次回答已停止' : '没有取得回答';
   }
 }
-function finishAnswer(event) {
-  if (!currentAnswer) return;
-  completeCard(currentAnswer, event);
-  currentAnswer = undefined; answering = false; updateStopButton(); runNextQuestion();
+function finishCard(id, event) {
+  if (currentAnswer?.id === id) {
+    completeCard(currentAnswer, event);
+    currentAnswer = undefined;
+    answering = false;
+    runNextQuestion();
+  } else {
+    const card = automaticAnswers.get(id);
+    if (!card) return;
+    completeCard(card, event);
+    automaticAnswers.delete(id);
+  }
+  updateStopButton();
+  queueStatus();
 }
 window.workbench.onAnswer(event => {
-  const card = event.id ? automaticAnswers.get(event.id) : currentAnswer;
+  const card = currentAnswer?.id === event.id ? currentAnswer : automaticAnswers.get(event.id);
   if (!card) return;
   if (event.type === 'knowledge') {
     window.KnowledgeUI.showSources(card.article, event);
@@ -209,12 +258,14 @@ window.workbench.onAnswer(event => {
     card.content += event.delta; card.body.textContent = card.content;
     card.status.textContent = `生成中 · 首字 ${event.firstMs} ms`;
   } else if (['done', 'error', 'cancelled'].includes(event.type)) {
-    if (event.id) { completeCard(card, event); automaticAnswers.delete(event.id); updateStopButton(); queueStatus(); }
-    else finishAnswer(event);
+    finishCard(event.id, event);
   }
 });
 
-for (const button of document.querySelectorAll('[data-view]')) button.onclick = () => showView(button.dataset.view);
+for (const button of document.querySelectorAll('[data-view]')) button.onclick = () => {
+  showView(button.dataset.view);
+  if (button.dataset.view === 'knowledge') window.KnowledgeUI.refreshServerDocuments();
+};
 const sidebarToggle = $('sidebar-toggle');
 sidebarToggle.onclick = () => {
   const collapsed = document.body.classList.toggle('sidebar-collapsed');
@@ -276,7 +327,13 @@ $('audio-file').onchange = async event => {
   finally { if (context) await context.close(); $('import-audio').disabled = false; }
 };
 $('auto-ask').onchange = () => { config.practice.autoAsk = $('auto-ask').checked; };
-$('stop-answer').onclick = () => { questionQueue = []; queueStatus(); window.workbench.stopAnswer().catch(error => toast(error.message)); };
+$('stop-answer').onclick = () => {
+  questionQueue = [];
+  window.workbench.stopAnswer().catch(error => toast(error.message));
+  const stopped = { type: 'cancelled', message: '已停止生成' };
+  if (currentAnswer) finishCard(currentAnswer.id, stopped);
+  for (const id of automaticAnswers.keys()) finishCard(id, stopped);
+};
 $('settings-form').onsubmit = async event => {
   event.preventDefault();
   if (captureBusy || answering || automaticAnswers.size || pendingTranscriptions) { toast('请先停止采音并等待当前请求结束，再保存设置'); return; }
@@ -315,7 +372,7 @@ $('skills-form').onsubmit = async event => {
 window.workbench.getConfig().then(result => {
   answerSkills = result.answerSkills;
   buildSkillOptions(); updateConfig(result.config);
-  window.KnowledgeUI.init(result.knowledge);
+  window.KnowledgeUI.init(result.knowledge, result.config.practice.serverKnowledge);
   $('config-path').textContent = result.configFile;
   $('version').textContent = `v${result.version}`;
   privacyToggle.checked = result.windowPrivacy;

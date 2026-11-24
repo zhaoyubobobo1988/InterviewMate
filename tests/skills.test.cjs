@@ -39,7 +39,9 @@ test('实际主进程 Skill IPC 只改风格，四种内置与自定义规则真
       return;
     }
     response.setHeader('Content-Type', 'text/event-stream');
-    response.end('data: {"type":"delta","delta":"测试答案"}\n\ndata: {"type":"done"}\n\n');
+    const questionId = submitted.at(-1).body.question_id;
+    const events = [{ type: 'delta', delta: '测试答案' }, { type: 'done' }];
+    response.end(events.map(event => 'data: ' + JSON.stringify({ ...event, question_id: questionId }) + '\n\n').join(''));
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
@@ -85,7 +87,7 @@ test('实际主进程 Skill IPC 只改风格，四种内置与自定义规则真
     assert.equal(saved.practice.autoAsk, initial.practice.autoAsk);
     assert.equal(saved.practice.systemPrompt, initial.practice.systemPrompt);
     const done = new Promise(resolve => { finish = resolve; });
-    await handlers.get('answer:start')(event, { question: 'Redis 的了解' });
+    await handlers.get('answer:start')(event, { question: 'Redis 的了解', id: skill.id });
     assert.equal((await done).type, 'done');
     await new Promise(resolve => setImmediate(resolve));
     const request = submitted.at(-1);
@@ -93,9 +95,9 @@ test('实际主进程 Skill IPC 只改风格，四种内置与自定义规则真
     assert.equal(contextRequest.route, '/v1/answer-context');
     assert.equal(contextRequest.auth, 'Bearer personal-test-key');
     assert.equal(contextRequest.body.systemPrompt, skill.id === 'custom' ? initial.practice.systemPrompt : skill.prompt);
-    assert.equal(request.route, '/v1/answers');
+    assert.equal(request.route, '/v1/answers/stream');
     assert.equal(request.auth, 'Bearer personal-test-key');
-    assert.deepEqual(request.body, { question: 'Redis 的了解', contextId: 'skill-context' });
+    assert.deepEqual(request.body, { question: 'Redis 的了解', contextId: 'skill-context', question_id: skill.id });
   }
   assert.equal(new Set(submitted.filter(request => request.route === '/v1/answer-context').map(request => request.body.systemPrompt)).size, 5);
   assert.equal(events.filter(event => event.type === 'done').length, 5);

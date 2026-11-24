@@ -1,5 +1,4 @@
 const { createHash } = require('node:crypto');
-const { pcmToWav } = require('./core.cjs');
 
 async function checked(response) {
   if (response.ok) return response;
@@ -18,7 +17,11 @@ async function readEvents(response, onEvent) {
     const data = block.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
     if (!data) return;
     const value = JSON.parse(data);
-    if (value.type === 'error') throw new Error(value.message || '服务端回答失败');
+    if (value.type === 'error') {
+      const error = new Error(value.message || '服务端回答失败');
+      error.code = value.code;
+      throw error;
+    }
     if (complete) throw new Error('回答完成后收到了额外事件');
     if (value.type === 'done') complete = true;
     onEvent(value);
@@ -42,63 +45,65 @@ async function readEvents(response, onEvent) {
 }
 
 class ServerAnswers {
-  constructor() { this.cached = undefined; }
+  constructor() {
+    this.cached = undefined;
+    this.legacyAnswerBaseUrl = undefined;
+  }
 
-  async context(provider, payload, signal, refresh = false) {
+  async context(provider, payload, staleId) {
     const body = JSON.stringify(payload);
     const fingerprint = createHash('sha256').update(JSON.stringify(provider)).update(body).digest('hex');
-    if (refresh || this.cached?.fingerprint !== fingerprint) {
+    if (this.cached?.fingerprint !== fingerprint || (staleId && this.cached.id === staleId)) {
       const cached = { fingerprint };
       this.cached = cached;
       cached.promise = (async () => {
         const response = await checked(await fetch(`${provider.baseUrl}/answer-context`, {
-          method: 'POST', signal, headers: { Authorization: `Bearer ${provider.apiKey}`, 'Content-Type': 'application/json' }, body,
+          method: 'POST', signal: AbortSignal.timeout(30000), headers: { Authorization: `Bearer ${provider.apiKey}`, 'Content-Type': 'application/json' }, body,
         }));
         const value = await response.json();
         if (typeof value.contextId !== 'string' || !value.ready) throw new Error('服务端回答尚未就绪');
-        return value.contextId;
+        cached.id = value.contextId;
+        return cached.id;
       })();
       cached.promise.catch(() => { if (this.cached === cached) this.cached = undefined; });
     }
     return this.cached.promise;
   }
 
-  async run(provider, payload, endpoint, makeBody, onEvent, signal) {
-    let contextId = await this.context(provider, payload, signal);
+  async answer(provider, payload, question, onEvent, signal, ids = {}, useServerKnowledge = false) {
+    signal.throwIfAborted();
+    const headers = { Authorization: "Bearer " + provider.apiKey, 'Content-Type': 'application/json' };
+    const send = (route, body) => fetch(provider.baseUrl + route, {
+      method: 'POST', signal, headers, body: JSON.stringify(body),
+    });
+    let contextId = await this.context(provider, payload);
+    let legacy = this.legacyAnswerBaseUrl === provider.baseUrl;
     let response;
     for (let attempt = 0; attempt < 2; attempt++) {
-      const { body, contentType } = makeBody(contextId);
+      signal.throwIfAborted();
       try {
-        response = await checked(await fetch(`${provider.baseUrl}/${endpoint}`, {
-          method: 'POST', signal,
-          headers: { Authorization: `Bearer ${provider.apiKey}`, ...(contentType ? { 'Content-Type': contentType } : {}) }, body,
-        }));
+        const body = { question, contextId };
+        const current = useServerKnowledge ? { ...body, ...ids, knowledge_mode: 'server' } : { ...body, ...ids };
+        let upstream = legacy ? await send('/answers', body) : await send('/answers/stream', current);
+        if (!legacy && upstream.status === 404) {
+          // The production endpoint uses the earlier SSE route and request schema.
+          await upstream.body?.cancel();
+          legacy = true;
+          upstream = await send('/answers', body);
+        }
+        response = await checked(upstream);
+        if (legacy) this.legacyAnswerBaseUrl = provider.baseUrl;
         break;
       } catch (error) {
-        // This response guarantees no recognition or model call has started.
+        // A missing context is rejected before the upstream model is called.
         if (attempt || error.code !== 'answer_context_missing') throw error;
-        contextId = await this.context(provider, payload, signal, true);
+        contextId = await this.context(provider, payload, contextId);
       }
     }
-    await readEvents(response, onEvent);
-  }
-
-  answer(provider, payload, question, onEvent, signal) {
-    return this.run(provider, payload, 'answers', contextId => ({
-      body: JSON.stringify({ question, contextId }), contentType: 'application/json',
-    }), onEvent, signal);
-  }
-
-  voice(provider, payload, pcm, onEvent, signal) {
-    return this.run(provider, payload, 'audio/answers', contextId => {
-      const body = new FormData();
-      body.append('contextId', contextId);
-      body.append('model', provider.model);
-      body.append('file', new Blob([pcmToWav(pcm)], { type: 'audio/wav' }), 'speech.wav');
-      body.append('response_format', 'json');
-      if (provider.hotwords) body.append('prompt', `The following words may appear in the audio: ${provider.hotwords.split('\n').join(', ')}`);
-      return { body };
-    }, onEvent, signal);
+    await readEvents(response, event => {
+      if (!legacy && ids.question_id && event.question_id !== ids.question_id) throw new Error('回答的题目编号不匹配');
+      onEvent(event);
+    });
   }
 }
 

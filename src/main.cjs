@@ -1,8 +1,9 @@
 const { app, BrowserWindow, ipcMain, protocol, net, session, desktopCapturer, dialog, Menu } = require('electron');
 const path = require('node:path');
+const fs = require('node:fs/promises');
 const { pathToFileURL } = require('node:url');
 const { performance } = require('node:perf_hooks');
-const { MAX_AUDIO_BYTES, DEFAULT_CONFIG, ANSWER_SKILLS, resolveSystemPrompt, validateConfig, loadConfig, saveConfig, hasServiceConfig, publicConfig, transcribe } = require('./core.cjs');
+const { MAX_AUDIO_BYTES, DEFAULT_CONFIG, ANSWER_SKILLS, resolveSystemPrompt, validateConfig, loadConfig, saveConfig, hasServiceConfig, publicConfig, transcribeResult } = require('./core.cjs');
 const { KnowledgeStore } = require('./knowledge.cjs');
 const { ServerAnswers } = require('./server-answers.cjs');
 
@@ -14,23 +15,38 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'workbench', privileges: { stand
 app.setName('InterviewMate');
 require('node:fs').mkdirSync(path.join(root, 'local-data', 'electron'), { recursive: true });
 app.setPath('userData', path.join(root, 'local-data', 'electron'));
-let window, config, knowledge, answerController;
+let window, config, knowledge;
 const asrControllers = new Set();
-const automaticControllers = new Set();
+const answerControllers = new Map();
 const serverAnswers = new ServerAnswers();
 
 function answerContext() {
-  return { systemPrompt: resolveSystemPrompt(config.practice), styleName: ANSWER_SKILLS.find(skill => skill.id === config.practice.answerSkill).name, knowledge: knowledge.forServer() };
+  const sources = config.practice.serverKnowledge ? { enabled: false, strict: false, topK: 5, chunks: [] } : knowledge.forServer();
+  return { systemPrompt: resolveSystemPrompt(config.practice), styleName: ANSWER_SKILLS.find(skill => skill.id === config.practice.answerSkill).name, knowledge: sources };
 }
 
-function timedEvents(controller, id, start = performance.now()) {
+async function serverDocuments(provider, options = {}) {
+  if (!hasServiceConfig(provider)) throw new Error(SERVICE_REQUIRED);
+  const response = await fetch(`${provider.baseUrl}/knowledge/documents`, {
+    ...options, headers: { Authorization: `Bearer ${provider.apiKey}` }, signal: AbortSignal.timeout(45000),
+  });
+  const value = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(value.detail?.message || `服务端知识库返回 HTTP ${response.status}`);
+  return value;
+}
+
+function timedEvents(controller, id) {
+  const start = performance.now();
   let firstMs;
   return event => {
     if (controller.signal.aborted) return;
-    if (event.type === 'delta' && firstMs === undefined) firstMs = Math.round(performance.now() - start);
-    if (event.type === 'done' && !id && answerController === controller) answerController = undefined;
+    if (event.type === 'delta' && event.delta.trim() && firstMs === undefined) firstMs = Math.round(performance.now() - start);
     emit({ ...event, id, firstMs, totalMs: Math.round(performance.now() - start) });
   };
+}
+
+function isRequestId(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(value);
 }
 
 function ownPage(url) {
@@ -82,6 +98,7 @@ app.whenReady().then(async () => {
   });
   handle('config:save', async input => {
     const next = validateConfig(input);
+    next.practice.serverKnowledge = config.practice.serverKnowledge;
     if (!next.asr.apiKey && next.asr.baseUrl === config.asr.baseUrl) next.asr.apiKey = config.asr.apiKey;
     await saveConfig(configFile, next);
     config = next;
@@ -109,6 +126,36 @@ app.whenReady().then(async () => {
   handle('knowledge:delete-document', input => knowledge.deleteDocument(input));
   handle('knowledge:settings', input => knowledge.saveSettings(input));
   handle('knowledge:search', question => knowledge.search(question));
+  handle('server-knowledge:list', async () => ({
+    ...(await serverDocuments(config.asr)), enabled: config.practice.serverKnowledge,
+  }));
+  handle('server-knowledge:toggle', async enabled => {
+    if (typeof enabled !== 'boolean') throw new Error('知识库开关无效');
+    if (enabled) await serverDocuments(config.asr);
+    const next = { ...config, practice: { ...config.practice, serverKnowledge: enabled } };
+    await saveConfig(configFile, next);
+    config = next;
+    return enabled;
+  });
+  handle('server-knowledge:upload', async kind => {
+    if (!['reference', 'experience'].includes(kind)) throw new Error('请选择资料类别');
+    const provider = config.asr;
+    const selected = await dialog.showOpenDialog(window, {
+      title: '选择要上传到个人知识库的文件', properties: ['openFile'],
+      filters: [{ name: '知识库资料', extensions: ['pdf', 'docx', 'md'] }],
+    });
+    if (selected.canceled) return null;
+    const file = selected.filePaths[0];
+    const limit = 15 * 1024 * 1024;
+    const stat = await fs.stat(file);
+    if (!stat.isFile() || stat.size < 1 || stat.size > limit) throw new Error('文件须非空且不超过 15 MiB');
+    const data = await fs.readFile(file);
+    if (!data.length || data.length > limit) throw new Error('文件须非空且不超过 15 MiB');
+    const form = new FormData();
+    form.set('file', new Blob([data]), path.basename(file));
+    form.set('kind', kind);
+    return serverDocuments(provider, { method: 'POST', body: form });
+  });
   handle('knowledge:import', async collectionId => {
     const selection = await dialog.showOpenDialog(window, { title: '导入知识库资料', properties: ['openFile', 'multiSelections'], filters: [{ name: '知识库资料', extensions: ['pdf', 'docx', 'md', 'txt'] }] });
     const errors = []; let imported = 0;
@@ -126,44 +173,36 @@ app.whenReady().then(async () => {
     if (!input || !(input.pcm instanceof ArrayBuffer) || !input.pcm.byteLength || input.pcm.byteLength > MAX_AUDIO_BYTES || input.pcm.byteLength % 2) throw new Error('音频必须为不超过 5 分钟的 16 kHz 单声道 Int16 PCM');
     const provider = config.asr;
     if (!hasServiceConfig(provider)) throw new Error(SERVICE_REQUIRED);
-    if (input.autoAnswer && (typeof input.id !== 'string' || input.id.length > 100)) throw new Error('无效的自动回答任务编号');
+    if (!isRequestId(input.id)) throw new Error('无效的题目编号');
     const controller = new AbortController(); asrControllers.add(controller);
     const start = performance.now();
-    if (input.autoAnswer) {
-      const context = answerContext(), onAnswer = timedEvents(controller, input.id, start);
-      automaticControllers.add(controller);
-      // Resolve the IPC call at the transcript, while the same HTTP stream keeps
-      // delivering the answer. The next audio segment need not wait for DeepSeek.
-      return new Promise((resolve, reject) => {
-        let recognized = false;
-        serverAnswers.voice(provider, context, Buffer.from(input.pcm), event => {
-          if (event.type === 'transcript') {
-            recognized = true;
-            asrControllers.delete(controller); automaticControllers.add(controller);
-            resolve({ text: event.text, elapsedMs: Math.round(performance.now() - start) });
-          } else onAnswer(event);
-        }, controller.signal).then(() => {
-          if (!recognized) reject(new Error('服务端未返回识别文字'));
-        }).catch(error => {
-          if (!recognized) reject(error);
-          else emit({ id: input.id, type: controller.signal.aborted ? 'cancelled' : 'error', message: controller.signal.aborted ? '已停止生成' : error.message });
-        }).finally(() => { asrControllers.delete(controller); automaticControllers.delete(controller); });
-      });
-    }
-    try { return { text: await transcribe(provider, Buffer.from(input.pcm), controller.signal), elapsedMs: Math.round(performance.now() - start) }; }
-    finally { asrControllers.delete(controller); }
+    try {
+      const result = await transcribeResult(provider, Buffer.from(input.pcm), controller.signal, input.id);
+      return { text: result.text, requestId: result.request_id, elapsedMs: Math.round(performance.now() - start) };
+    } finally { asrControllers.delete(controller); }
   });
   handle('answer:start', input => {
     if (!input || typeof input.question !== 'string' || !input.question.trim() || input.question.length > 20000) throw new Error('请输入 1–20000 字符的问题');
-    if (answerController) throw new Error('上一条回答尚未结束，请先停止生成');
     if (!hasServiceConfig(config.asr)) throw new Error(SERVICE_REQUIRED);
-    const controller = new AbortController(); answerController = controller;
-    serverAnswers.answer(config.asr, answerContext(), input.question.trim(), timedEvents(controller), controller.signal)
-      .catch(error => { if (answerController === controller) answerController = undefined; emit({ type: controller.signal.aborted ? 'cancelled' : 'error', message: controller.signal.aborted ? '已停止生成' : error.message }); })
-      .finally(() => { if (answerController === controller) answerController = undefined; });
+    const { id, requestId } = input;
+    if (!isRequestId(id) || (requestId !== undefined && !isRequestId(requestId))) throw new Error('无效的题目或转写编号');
+    if (answerControllers.has(id)) throw new Error('此题正在回答');
+    const provider = config.asr;
+    const context = answerContext();
+    const controller = new AbortController();
+    answerControllers.set(id, controller);
+    serverAnswers.answer(provider, context, input.question.trim(), timedEvents(controller, id), controller.signal,
+      { question_id: id, request_id: requestId }, config.practice.serverKnowledge)
+      .catch(error => emit({ id, type: controller.signal.aborted ? 'cancelled' : 'error',
+        message: controller.signal.aborted ? '已停止生成' : error.message }))
+      .finally(() => answerControllers.delete(id));
     return { started: true };
   });
-  handle('answer:stop', () => { answerController?.abort(); for (const c of automaticControllers) c.abort(); return { stopped: true }; });
+  handle('answer:stop', id => {
+    if (id === undefined) for (const controller of answerControllers.values()) controller.abort();
+    else answerControllers.get(id)?.abort();
+    return { stopped: true };
+  });
   Menu.setApplicationMenu(null);
   window = new BrowserWindow({
     width: 1380, height: 900, minWidth: 940, minHeight: 660,
@@ -182,7 +221,11 @@ app.whenReady().then(async () => {
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.webContents.on('render-process-gone', (_event, details) => console.error('页面进程退出:', details.reason));
   window.once('ready-to-show', () => window.show());
-  window.on('closed', () => { answerController?.abort(); for (const c of asrControllers) c.abort(); for (const c of automaticControllers) c.abort(); window = undefined; });
+  window.on('closed', () => {
+    for (const c of asrControllers) c.abort();
+    for (const controller of answerControllers.values()) controller.abort();
+    window = undefined;
+  });
   await window.loadURL('workbench://app/index.html');
   console.log('面试助理已启动；未配置接口时不会请求外部 AI 或 ASR 服务。');
 }).catch(error => { console.error(error.message); dialog.showErrorBox('面试助理启动失败', error.message); app.quit(); });

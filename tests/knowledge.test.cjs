@@ -147,7 +147,7 @@ test('回答风格和已启用知识片段通过服务端上下文 HTTP 接口�
     if (event.type === 'delta') answer += event.delta;
   }, new AbortController().signal);
   assert.equal(answer, '47分钟[资料1]');
-  assert.deepEqual(submitted.map(request => request.route), ['/v1/answer-context', '/v1/answers']);
+  assert.deepEqual(submitted.map(request => request.route), ['/v1/answer-context', '/v1/answers/stream']);
   assert.equal(submitted[0].body.systemPrompt, '自然口述');
   assert.equal(submitted[0].body.knowledge.strict, true);
   assert.match(submitted[0].body.knowledge.chunks[0].text, /47分钟/);

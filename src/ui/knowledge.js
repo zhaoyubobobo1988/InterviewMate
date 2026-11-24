@@ -84,8 +84,41 @@
     $('kb-document-title').value = document.title; $('kb-document-text').value = document.text; $('kb-document-error').textContent = '';
     $('kb-document-dialog').showModal();
   }
-  function init(snapshot) {
+  async function refreshServerDocuments() {
+    try {
+      const result = await window.workbench.listServerKnowledge();
+      $('kb-server-enabled').checked = result.enabled;
+      const labels = { queued: '排队中', processing: '索引处理中', ready: '可检索', failed: '处理失败，可重新上传' };
+      $('kb-server-documents').replaceChildren(...result.documents.map(document => {
+        const previous = document.active_revision_id && document.index_status !== 'ready' ? '，上一版本可检索' : '';
+        return element('li', '', `${document.filename} · ${labels[document.index_status]}${previous}`);
+      }));
+      $('kb-server-status').textContent = result.documents.length ? '' : '尚未上传资料';
+    } catch (error) {
+      $('kb-server-documents').replaceChildren();
+      $('kb-server-status').textContent = error.message;
+    }
+  }
+  function init(snapshot, serverEnabled) {
     refresh(snapshot);
+    const toggle = $('kb-server-enabled');
+    toggle.checked = serverEnabled === true;
+    toggle.onchange = async () => {
+      const enabled = toggle.checked;
+      toggle.disabled = true;
+      try { toggle.checked = await window.workbench.toggleServerKnowledge(enabled); }
+      catch (error) { toggle.checked = !enabled; $('kb-server-status').textContent = error.message; }
+      finally { toggle.disabled = false; }
+    };
+    $('kb-server-refresh').onclick = refreshServerDocuments;
+    const upload = $('kb-server-upload');
+    upload.onclick = async () => {
+      upload.disabled = true;
+      try {
+        if (await window.workbench.uploadServerKnowledge($('kb-server-kind').value)) await refreshServerDocuments();
+      } catch (error) { $('kb-server-status').textContent = error.message; }
+      finally { upload.disabled = false; }
+    };
     $('kb-create').onclick = () => { renameMode = false; $('kb-collection-dialog-title').textContent = '新建知识库'; $('kb-collection-name').value = ''; $('kb-collection-dialog').showModal(); };
     $('kb-rename').onclick = () => { renameMode = true; $('kb-collection-dialog-title').textContent = '重命名知识库'; $('kb-collection-name').value = selected().name; $('kb-collection-dialog').showModal(); };
     for (const button of document.querySelectorAll('[data-close-dialog]')) button.onclick = () => $(button.dataset.closeDialog).close();
@@ -147,5 +180,5 @@
     details.append(element('summary', '', knowledge.sources.length ? `已向 AI 提供 ${knowledge.sources.length} 段参考资料` : `知识库未命中${knowledge.strict ? ' · 仅依据资料回答' : ''}`), referenceList(knowledge.sources));
     article.querySelector('.answer-body').before(details);
   }
-  window.KnowledgeUI = { init, showSources };
+  window.KnowledgeUI = { init, showSources, refreshServerDocuments };
 })();

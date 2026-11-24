@@ -7,7 +7,7 @@ const MAX_AUDIO_BYTES = SAMPLE_RATE * 2 * 300;
 const DEFAULT_CONFIG = {
   asr: { baseUrl: 'http://127.0.0.1:18085/v1', model: 'Qwen/Qwen3-ASR-1.7B', apiKey: '', hotwords: '' },
   practice: {
-    silenceMs: 500, threshold: 0.015, autoAsk: false, answerSkill: 'interview',
+    silenceMs: 500, threshold: 0.015, autoAsk: false, answerSkill: 'interview', serverKnowledge: false,
     systemPrompt: '你是一位面试练习教练。请用中文直接回答问题，先给结论，再解释关键思路。涉及经历时不要编造用户背景。',
   },
 };
@@ -51,7 +51,7 @@ function validateConfig(input) {
   if (typeof p.autoAsk !== 'boolean' || typeof p.systemPrompt !== 'string' || p.systemPrompt.length > 12000) throw new Error('练习配置格式不正确');
   const answerSkill = p.answerSkill === undefined ? 'custom' : p.answerSkill;
   if (!ANSWER_SKILLS.some(skill => skill.id === answerSkill)) throw new Error('请选择有效的回答风格 Skill');
-  return { asr, practice: { silenceMs: p.silenceMs, threshold: p.threshold, autoAsk: p.autoAsk, answerSkill, systemPrompt: p.systemPrompt } };
+  return { asr, practice: { silenceMs: p.silenceMs, threshold: p.threshold, autoAsk: p.autoAsk, answerSkill, systemPrompt: p.systemPrompt, serverKnowledge: p.serverKnowledge === true } };
 }
 
 async function loadConfig(file, { saveMigration = false } = {}) {
@@ -111,12 +111,13 @@ function headers(provider) {
   return provider.apiKey ? { Authorization: `Bearer ${provider.apiKey}` } : {};
 }
 
-async function transcribe(provider, pcm, signal) {
+async function transcribeResult(provider, pcm, signal, questionId) {
   if (!provider.baseUrl || !provider.model) throw new Error('语音识别接口尚未配置；本地采音仍可使用');
   const body = new FormData();
   body.append('model', provider.model);
   body.append('file', new Blob([pcmToWav(pcm)], { type: 'audio/wav' }), 'speech.wav');
   body.append('response_format', 'json');
+  if (questionId) body.append('question_id', questionId);
   if (provider.hotwords) body.append('prompt', `The following words may appear in the audio: ${provider.hotwords.split('\n').join(', ')}`);
   const response = await fetch(`${provider.baseUrl}/audio/transcriptions`, { method: 'POST', headers: headers(provider), body, signal });
   if (!response.ok) {
@@ -129,7 +130,16 @@ async function transcribe(provider, pcm, signal) {
   }
   const data = await response.json();
   if (typeof data.text !== 'string') throw new Error('语音识别接口没有返回 text 字段，请核对接口协议');
-  return data.text;
+  // The deployed HTTP endpoint returns a request ID without echoing the question ID.
+  if (questionId && (typeof data.request_id !== 'string' ||
+      (Object.hasOwn(data, 'question_id') && data.question_id !== questionId))) {
+    throw new Error('语音识别返回的题目编号不匹配，请检查服务端版本');
+  }
+  return data;
 }
 
-module.exports = { SAMPLE_RATE, MAX_AUDIO_BYTES, DEFAULT_CONFIG, ANSWER_SKILLS, resolveSystemPrompt, normalizeHotwords, validateConfig, loadConfig, saveConfig, hasServiceConfig, publicConfig, pcmToWav, transcribe };
+async function transcribe(provider, pcm, signal) {
+  return (await transcribeResult(provider, pcm, signal)).text;
+}
+
+module.exports = { SAMPLE_RATE, MAX_AUDIO_BYTES, DEFAULT_CONFIG, ANSWER_SKILLS, resolveSystemPrompt, normalizeHotwords, validateConfig, loadConfig, saveConfig, hasServiceConfig, publicConfig, pcmToWav, transcribe, transcribeResult };

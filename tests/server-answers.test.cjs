@@ -19,6 +19,27 @@ async function server(t, handler) {
 }
 async function body(req) { const chunks = []; for await (const part of req) chunks.push(part); return Buffer.concat(chunks); }
 
+test('服务端知识库仅在用户开启时随回答请求发送', async t => {
+  const received = [];
+  const provider = await server(t, async (req, res) => {
+    const value = JSON.parse(await body(req));
+    if (req.url === '/v1/answer-context') {
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ contextId: 'ctx', ready: true }));
+      return;
+    }
+    received.push(value);
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.end(sse({ type: 'done', question_id: value.question_id }));
+  });
+  const answers = new ServerAnswers();
+  const signal = new AbortController().signal;
+  await answers.answer(provider, payload, '普通题', () => {}, signal, { question_id: 'plain' });
+  await answers.answer(provider, payload, '检索题', () => {}, signal, { question_id: 'rag' }, true);
+  assert.equal(received[0].knowledge_mode, undefined);
+  assert.equal(received[1].knowledge_mode, 'server');
+});
+
 test('旧服务端配置保存为单一连接，并保留同一地址的个人密钥', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'answers-migration-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
@@ -72,38 +93,101 @@ test('仅同步已启用资料，片段和本机检索保持同一编号与内�
   assert(chunksOf('甲'.repeat(900) + '。' + '乙'.repeat(100)).every(chunk => chunk.text.length <= 900));
 });
 
-test('上下文只同步一次，重启丢失时只在未开始工作契约下重建；自动音频无需再发问题', async t => {
-  let contexts = 0, answers = 0, audioRequests = 0;
+test('上下文过期后重建一次，回答仍用同一题目和转写编号', async t => {
+  let contexts = 0, answers = 0;
   const provider = await server(t, async (req, res) => {
     assert.equal(req.headers.authorization, 'Bearer personal-key');
     const bytes = await body(req);
     if (req.url === '/v1/answer-context') {
-      contexts++; assert.deepEqual(JSON.parse(bytes), payload);
-      res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ contextId: `ctx-${contexts}`, ready: true })); return;
+      contexts++;
+      assert.deepEqual(JSON.parse(bytes), payload);
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ contextId: 'ctx-' + contexts, ready: true }));
+      return;
     }
-    if (req.url === '/v1/answers') {
-      answers++;
-      if (answers === 2) { res.writeHead(409, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ detail: { code: 'answer_context_missing' } })); return; }
-      assert.equal(JSON.parse(bytes).question, 'MySQL 是什么？');
-    } else {
-      audioRequests++; assert.equal(req.url, '/v1/audio/answers');
-      assert(bytes.includes(Buffer.from('RIFF'))); assert(bytes.includes(Buffer.from('MySQL, Redis')));
-      assert(bytes.includes(Buffer.from('Qwen/Qwen3-ASR-1.7B')));
+    assert.equal(req.url, '/v1/answers/stream');
+    answers++;
+    const question = JSON.parse(bytes);
+    assert.deepEqual(question, { question: 'MySQL 是什么？', contextId: 'ctx-' + contexts,
+      question_id: 'same-question', request_id: 'asr123' });
+    if (answers === 2) {
+      res.writeHead(409, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ detail: { code: 'answer_context_missing' } }));
+      return;
     }
     res.setHeader('Content-Type', 'text/event-stream');
-    const events = [...(audioRequests ? [{ type: 'transcript', text: 'MySQL 是什么？', elapsedMs: 12 }] : []), { type: 'queued', question: 'MySQL 是什么？' }, { type: 'delta', delta: '关系型数据库' }, { type: 'done' }];
-    const stream = Buffer.from(events.map(sse).join('').replaceAll('\n', '\r\n'));
+    const events = [{ type: 'queued', question: question.question }, { type: 'delta', delta: '关系型数据库' }, { type: 'done' }];
+    const stream = Buffer.from(events.map(value => sse({ ...value, question_id: question.question_id })).join('').replaceAll('\n', '\r\n'));
     for (let i = 0; i < stream.length; i += 5) res.write(stream.subarray(i, i + 5));
     res.end();
   });
   const client = new ServerAnswers(), events = [], signal = new AbortController().signal;
-  await client.answer(provider, payload, 'MySQL 是什么？', value => events.push(value), signal);
-  await client.answer(provider, payload, 'MySQL 是什么？', () => {}, signal);
+  const ids = { question_id: 'same-question', request_id: 'asr123' };
+  await client.answer(provider, payload, 'MySQL 是什么？', value => events.push(value), signal, ids);
+  await client.answer(provider, payload, 'MySQL 是什么？', () => {}, signal, ids);
   assert.equal(contexts, 2); assert.equal(answers, 3);
-  await client.voice(provider, payload, Buffer.alloc(3200), value => events.push(value), signal);
-  assert.equal(contexts, 2); assert.equal(audioRequests, 1); assert.equal(answers, 3);
-  assert(events.some(event => event.type === 'transcript'));
   assert(events.some(event => event.delta === '关系型数据库'));
+});
+
+test('旧服务缺少新版回答路由时，复用正式入口的 HTTP 和 SSE 协议', async t => {
+  const paths = [], questions = [], answers = [];
+  const provider = await server(t, async (req, res) => {
+    paths.push(req.url);
+    const value = JSON.parse(await body(req));
+    if (req.url === '/v1/answer-context') {
+      res.setHeader('Content-Type', 'application/json');
+      res.end('{"contextId":"ctx","ready":true}');
+    } else if (req.url === '/v1/answers/stream') {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end('{"detail":"Not Found"}');
+    } else {
+      assert.equal(req.url, '/v1/answers');
+      questions.push(value);
+      res.setHeader('Content-Type', 'text/event-stream');
+      res.end(sse({ type: 'delta', delta: value.question }) + sse({ type: 'done' }));
+    }
+  });
+  const client = new ServerAnswers();
+  for (const question of ['问题一', '问题二']) {
+    await client.answer(provider, payload, question, event => {
+      if (event.type === 'delta') answers.push(event.delta);
+    }, new AbortController().signal, { question_id: 'local-id', request_id: 'asr-1' });
+  }
+  assert.deepEqual(paths, ['/v1/answer-context', '/v1/answers/stream', '/v1/answers', '/v1/answers']);
+  assert.deepEqual(questions, [
+    { question: '问题一', contextId: 'ctx' }, { question: '问题二', contextId: 'ctx' },
+  ]);
+  assert.deepEqual(answers, ['问题一', '问题二']);
+});
+
+test('取消一题不会中断共享的上下文上传', { timeout: 5000 }, async t => {
+  let contextCount = 0;
+  let releaseContext, notifyContext;
+  const pending = new Promise(resolve => { releaseContext = resolve; });
+  const loading = new Promise(resolve => { notifyContext = resolve; });
+  const provider = await server(t, async (req, res) => {
+    const data = JSON.parse(await body(req));
+    if (req.url.endsWith('/answer-context')) {
+      contextCount++;
+      notifyContext();
+      await pending;
+      res.setHeader('Content-Type', 'application/json');
+      res.end('{"contextId":"ctx","ready":true}');
+      return;
+    }
+    assert.equal(data.question_id, 'keep');
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.end(sse({ type: 'done', question_id: 'keep' }));
+  });
+  const controller = new AbortController(), client = new ServerAnswers();
+  const first = client.answer(provider, payload, '先取消', () => {}, controller.signal, { question_id: 'stop' });
+  await loading;
+  const second = client.answer(provider, payload, '继续回答', () => {}, new AbortController().signal, { question_id: 'keep' });
+  controller.abort();
+  releaseContext();
+  await assert.rejects(first, /abort/i);
+  await second;
+  assert.equal(contextCount, 1);
 });
 
 test('服务端错误和截断保持可见；取消实际关闭 HTTP 流', async t => {
@@ -122,26 +206,46 @@ test('服务端错误和截断保持可见；取消实际关闭 HTTP 流', async
   await disconnected;
 });
 
-test('实际主进程自动链路在识别返回后继续读答案，同时可提交下一段；停止会取消两条流', { timeout: 10000 }, async t => {
+test('主进程分别提交转写和回答，按题停止一条回答', { timeout: 10000 }, async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'answers-main-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   let contextCount = 0, audioCount = 0;
+  const active = new Map();
+  let notifyStreams;
+  const streamsOpened = new Promise(resolve => { notifyStreams = resolve; });
   const provider = await server(t, async (req, res) => {
     const requestBody = await body(req);
-    if (req.url.endsWith('answer-context')) { contextCount++; res.setHeader('Content-Type', 'application/json'); res.end('{"contextId":"ctx","ready":true}'); return; }
-    assert.equal(req.url, '/v1/audio/answers'); audioCount++;
-    const wavStart = requestBody.indexOf(Buffer.from('RIFF'));
-    assert(wavStart >= 0);
-    assert.equal(requestBody.readUInt32LE(wavStart + 40), audioCount === 1 ? core.MAX_AUDIO_BYTES : 3200);
+    if (req.url.endsWith('answer-context')) {
+      contextCount++;
+      res.setHeader('Content-Type', 'application/json');
+      res.end('{"contextId":"ctx","ready":true}');
+      return;
+    }
+    if (req.url === '/v1/audio/transcriptions') {
+      const id = ++audioCount === 1 ? 'one' : 'two';
+      const wavStart = requestBody.indexOf(Buffer.from('RIFF'));
+      assert(wavStart >= 0);
+      assert.equal(requestBody.readUInt32LE(wavStart + 40), id === 'one' ? core.MAX_AUDIO_BYTES : 3200);
+      assert(requestBody.includes(Buffer.from('name="question_id"')));
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ text: 'Redis 缓存？', question_id: id, request_id: 'asr-' + id }));
+      return;
+    }
+    assert.equal(req.url, '/v1/answers/stream');
+    const data = JSON.parse(requestBody);
+    assert.equal(data.request_id, 'asr-' + data.question_id);
+    assert.equal(data.question, 'Redis 缓存？');
     res.setHeader('Content-Type', 'text/event-stream');
-    res.write(sse({ type: 'transcript', text: 'Redis 缓存？' }) + sse({ type: 'queued', question: 'Redis 缓存？' }));
+    res.write(sse({ type: 'queued', question: data.question, question_id: data.question_id }));
+    active.set(data.question_id, res);
+    if (active.size === 2) notifyStreams();
   });
   const config = { ...core.DEFAULT_CONFIG, asr: provider };
   await core.saveConfig(path.join(root, 'local-data/config.local.json'), config);
   const handlers = new Map(), events = []; let ready, window, cancelled;
   const stopped = new Promise(resolve => { cancelled = resolve; });
   class Window {
-    constructor() { window = this; this.webContents = { setWindowOpenHandler() {}, on() {}, send(_channel, event) { events.push(event); if (events.filter(item => item.type === 'cancelled').length === 2) cancelled(); } }; }
+    constructor() { window = this; this.webContents = { setWindowOpenHandler() {}, on() {}, send(_channel, event) { events.push(event); if (event.type === 'cancelled') cancelled(); } }; }
     once() {} on() {} isDestroyed() { return false; } async loadURL() {}
   }
   const electron = {
@@ -159,13 +263,18 @@ test('实际主进程自动链路在识别返回后继续读答案，同时可�
   await assert.rejects(handlers.get('audio:transcribe')(event, { pcm: new ArrayBuffer(core.MAX_AUDIO_BYTES + 2) }), /5 分钟/);
   await assert.rejects(handlers.get('audio:transcribe')(event, { pcm: new ArrayBuffer(3) }), /Int16 PCM/);
   for (const id of ['one', 'two']) {
-    const result = await handlers.get('audio:transcribe')(event, { pcm: new ArrayBuffer(id === 'one' ? core.MAX_AUDIO_BYTES : 3200), autoAnswer: true, id });
+    const result = await handlers.get('audio:transcribe')(event, { pcm: new ArrayBuffer(id === 'one' ? core.MAX_AUDIO_BYTES : 3200), id });
     assert.equal(result.text, 'Redis 缓存？');
+    assert.equal(result.requestId, 'asr-' + id);
+    await handlers.get('answer:start')(event, { question: result.text, id, requestId: result.requestId });
   }
-  assert.equal(audioCount, 2); assert.equal(contextCount, 1); assert(!events.some(item => item.type === 'done'));
-  await handlers.get('answer:stop')(event);
+  await streamsOpened;
+  assert.equal(audioCount, 2); assert.equal(contextCount, 1);
+  await handlers.get('answer:stop')(event, 'one');
   await stopped;
-  assert.deepEqual(events.filter(item => item.type === 'cancelled').map(item => item.id).sort(), ['one', 'two']);
+  assert.deepEqual(events.filter(item => item.type === 'cancelled').map(item => item.id), ['one']);
+  assert.equal(active.get('two').destroyed, false);
+  active.get('two').end(sse({ type: 'done', question_id: 'two' }));
   const sameServer = { ...config, asr: { ...provider, apiKey: '' } };
   assert.equal((await handlers.get('config:save')(event, sameServer)).asr.hasKey, true);
   const changedServer = { ...config, asr: { ...provider, baseUrl: 'http://other.local/v1', apiKey: '' } };
