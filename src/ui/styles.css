@@ -25,9 +25,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   display: flex; flex-direction: column;
 }
 .sidebar-header { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin: 0 0 43px 6px; }
-.brand { display: flex; gap: 11px; align-items: center; }
-.brand-mark { color: var(--accent); font-size: 42px; line-height: 1; }
-.brand strong { display: block; font-family: var(--serif); font-size: 23px; font-weight: 600; letter-spacing: 2px; }
+.brand { display: flex; gap: 9px; align-items: center; }
+.brand-mark { color: var(--accent); font-size: 38px; line-height: 1; }
+.brand strong { display: block; font-family: var(--serif); font-size: 22px; font-weight: 600; letter-spacing: 1px; white-space: nowrap; }
 .brand small { display: block; font-size: 10px; margin-top: 6px; color: #817b71; }
 .sidebar-toggle {
   display: grid; place-items: center; flex: 0 0 32px; height: 32px;
@@ -38,7 +38,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   content: ''; width: 8px; height: 8px;
   border: solid currentColor; border-width: 0 0 1.5px 1.5px; transform: rotate(45deg);
 }
-.nav-caption { font-size: 10px; color: #918b80; margin: 0 13px 12px; letter-spacing: 1px; }
 .nav {
   border: 0; background: none; color: #676258; width: 100%; padding: 13px 12px;
   text-align: left; display: flex; gap: 10px; align-items: center; border-radius: 7px;
@@ -48,13 +47,12 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .nav.active { background: #e3dfd4; color: #322d24; font-weight: 600; }
 .nav:hover { background: #e7e3d9; }
 .sidebar-bottom { margin-top: auto; padding: 25px 12px 0; font-size: 10px; color: #837d71; }
-.sidebar-note { font-family: var(--serif); font-size: 17px; color: #8d8272; line-height: 1.9; margin-bottom: 28px; }
 .sidebar-bottom #version { float: right; color: #928d81; }
 .local-dot { display: inline-block; width: 6px; height: 6px; background: #729281; border-radius: 50%; margin-right: 4px; }
 .sidebar-collapsed .sidebar { padding-inline: 8px; }
 .sidebar-collapsed .sidebar-header { justify-content: center; margin: 0 0 17px; }
 .sidebar-collapsed .sidebar-toggle::before { transform: rotate(225deg); }
-.sidebar-collapsed .brand, .sidebar-collapsed .nav-caption, .sidebar-collapsed .sidebar-bottom { display: none; }
+.sidebar-collapsed .brand, .sidebar-collapsed .sidebar-bottom { display: none; }
 .sidebar-collapsed .nav { justify-content: center; padding-inline: 0; }
 main {
   --main-padding-top: 32px;
@@ -74,7 +72,6 @@ h1 { font-family: var(--serif); font-size: 32px; line-height: 1.4; font-weight: 
 .description { margin: 0; color: #827a6e; font-size: 12px; line-height: 1.8; }
 h2 { font-size: 14px; font-weight: 600; margin: 0; }
 h3 { font-size: 15px; line-height: 1.7; margin: 0; font-weight: 600; }
-.header-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .button {
   display: inline-flex; align-items: center; justify-content: center; gap: 9px; min-height: 38px;
   padding: 9px 15px; font-size: 12px; font-weight: 500; border-radius: 7px;
@@ -87,12 +84,13 @@ h3 { font-size: 15px; line-height: 1.7; margin: 0; font-weight: 600; }
 #long-audio[aria-pressed="true"] { background: #fbf0e7; color: var(--accent); border-color: var(--accent); }
 .quiet { background: transparent; color: #7f705e; }
 .quiet:hover { background: #ede8df; }
-.connection-strip { display: flex; align-items: center; gap: 22px; font-size: 10px; margin-bottom: 18px; color: #8d8477; flex-wrap: wrap; }
+.connection-strip { display: flex; align-items: center; gap: 6px 18px; font-size: 10px; margin-bottom: 12px; color: #8d8477; flex-wrap: wrap; }
 .connection-strip > span { display: flex; gap: 7px; align-items: center; }
 .connection-strip i { width: 5px; height: 5px; border-radius: 50%; background: #b3ac9f; }
 .connection-strip i.connected { background: #6d957e; }
 .connection-strip strong { font-size: 10px; font-weight: 500; color: #756957; }
-.connection-strip .connection-note { margin-left: auto; color: #9d9385; font-size: 10px; }
+.connection-strip .connection-note { color: #9d9385; }
+.connection-strip .button { margin-left: auto; min-height: 32px; padding: 6px 10px; }
 .capture-bar {
   display: flex; align-items: center; gap: 10px; background: var(--surface); border: 1px solid var(--border);
   border-radius: 12px; padding: 15px 17px; margin-bottom: 20px; flex-wrap: wrap;

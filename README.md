@@ -1,4 +1,4 @@
-# InterviewMate · 演练台
+# InterviewMate · 面试助理
 
 Windows 面试练习工作台。采集麦克风或系统声音，通过 InterviewMate 服务生成转写和流式回答。
 

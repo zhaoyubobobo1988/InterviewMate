@@ -167,7 +167,7 @@ app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   window = new BrowserWindow({
     width: 1380, height: 900, minWidth: 940, minHeight: 660,
-    title: 'InterviewMate · 演练台', backgroundColor: '#faf9f5', show: false,
+    title: 'InterviewMate · 面试助理', backgroundColor: '#faf9f5', show: false,
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -184,6 +184,6 @@ app.whenReady().then(async () => {
   window.once('ready-to-show', () => window.show());
   window.on('closed', () => { answerController?.abort(); for (const c of asrControllers) c.abort(); for (const c of automaticControllers) c.abort(); window = undefined; });
   await window.loadURL('workbench://app/index.html');
-  console.log('演练台已启动；未配置接口时不会请求外部 AI 或 ASR 服务。');
-}).catch(error => { console.error(error.message); dialog.showErrorBox('演练台启动失败', error.message); app.quit(); });
+  console.log('面试助理已启动；未配置接口时不会请求外部 AI 或 ASR 服务。');
+}).catch(error => { console.error(error.message); dialog.showErrorBox('面试助理启动失败', error.message); app.quit(); });
 app.on('window-all-closed', () => app.quit());

@@ -72,7 +72,7 @@ function updateConfig(value) {
   updateAnswerStyle(config.practice);
   $('connection-note').textContent = asr.ready ? `转写模型 ${asr.model}` : '在接口与设置中填写服务地址、转写模型和个人访问密钥';
   const transcriptHint = $('transcript-empty')?.querySelector('p');
-  if (transcriptHint) transcriptHint.textContent = asr.ready ? '选择音源开始采音，或导入 WAV 音频。' : '接入服务后开始识别，也可以先运行本地音频自检。';
+  if (transcriptHint) transcriptHint.textContent = asr.ready ? '选择音源后点击“开始面试”，或导入 WAV 音频。' : '接入服务后开始识别，也可以先运行本地音频自检。';
   const answerHint = $('answer-empty')?.querySelector('p');
   if (answerHint) answerHint.textContent = asr.ready ? '开启「识别后自动提问」，或识别后在左侧点击「用这句提问」。' : '在“接口与设置”中配置服务，识别语音后即可生成回答。';
 }
@@ -138,7 +138,7 @@ async function stopCapture(reason) {
   finally {
     capture = undefined; captureBusy = false; stopping = false;
     longAudioMode = false; updateAudioMode(); $('long-audio').disabled = false;
-    $('capture-label').textContent = '开始采音'; $('capture').classList.remove('recording');
+    $('capture-label').textContent = '开始面试'; $('capture').classList.remove('recording');
     $('capture-state').textContent = captureSource === 'selftest' ? '自检完成' : '已停止';
     $('self-test').disabled = false; $('source').disabled = false; $('meter-fill').style.width = '0%';
     $('capture').disabled = false;
@@ -230,8 +230,6 @@ overviewToggle.onclick = () => {
   overviewToggle.setAttribute('aria-expanded', String(!workspaceOverview.hidden));
   overviewToggle.textContent = workspaceOverview.hidden ? '展开顶部' : '收起顶部';
 };
-$('open-settings').onclick = () => showView('settings');
-$('open-skills').onclick = () => showView('skills');
 const privacyToggle = $('window-privacy');
 privacyToggle.onchange = async () => {
   const enabled = privacyToggle.checked;

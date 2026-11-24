@@ -49,6 +49,6 @@ test('工作台按钮独立于自动提问：预先开启、采音中提交、�
   await elements.get('capture').onclick();
   assert.equal(elements.get('segment-count').textContent, 3);
   assert.equal(elements.get('long-audio').attributes['aria-pressed'], 'false');
-  assert.equal(elements.get('capture-label').textContent, '开始采音');
+  assert.equal(elements.get('capture-label').textContent, '开始面试');
   assert.equal(elements.get('segmentation-mode').textContent, '按停顿分句');
 });
