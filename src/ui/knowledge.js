@@ -55,21 +55,21 @@
       }
       $('kb-documents').append(empty);
     }
-    for (const document of collection?.documents || []) {
+    for (const doc of collection?.documents || []) {
       const row = element('div', 'kb-document-row');
-      const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.checked = document.enabled; checkbox.setAttribute('aria-label', `启用资料：${document.title}`);
+      const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.checked = doc.enabled; checkbox.setAttribute('aria-label', `启用资料：${doc.title}`);
       checkbox.onchange = async () => {
         checkbox.disabled = true;
-        try { refresh(await window.workbench.enableKnowledgeDocument({ collectionId: collection.id, documentId: document.id, enabled: checkbox.checked })); }
+        try { refresh(await window.workbench.enableKnowledgeDocument({ collectionId: collection.id, documentId: doc.id, enabled: checkbox.checked })); }
         catch (error) { refresh(state); report(error); }
       };
       const info = element('div', 'kb-document-info');
-      info.append(element('strong', '', document.title), element('small', '', `${document.format.toUpperCase()} · ${document.characters.toLocaleString()} 字符 · ${new Date(document.updatedAt).toLocaleDateString('zh-CN')}`));
-      const edit = element('button', 'text-button', '查看 / 编辑'); edit.type = 'button'; edit.onclick = () => openDocument(document.id).catch(report);
+      info.append(element('strong', '', doc.title), element('small', '', `${doc.format.toUpperCase()} · ${doc.characters.toLocaleString()} 字符 · ${new Date(doc.updatedAt).toLocaleDateString('zh-CN')}`));
+      const edit = element('button', 'text-button', '查看 / 编辑'); edit.type = 'button'; edit.onclick = () => openDocument(doc.id).catch(report);
       const remove = element('button', 'text-button danger-text', '删除'); remove.type = 'button';
       remove.onclick = async () => {
-        if (!window.confirm(`删除资料“${document.title}”？本机保存的正文将被移除，原始文件不会删除。`)) return;
-        try { refresh(await window.workbench.deleteKnowledgeDocument({ collectionId: collection.id, documentId: document.id })); }
+        if (!window.confirm(`删除资料“${doc.title}”？本机保存的正文将被移除，原始文件不会删除。`)) return;
+        try { refresh(await window.workbench.deleteKnowledgeDocument({ collectionId: collection.id, documentId: doc.id })); }
         catch (error) { report(error); }
       };
       row.append(checkbox, info, edit, remove); $('kb-documents').append(row);
