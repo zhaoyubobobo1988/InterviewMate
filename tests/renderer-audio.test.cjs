@@ -19,7 +19,7 @@ async function workspace(workbench = {}) {
     };
   }
   const context = {
-    window: { workbench: { onAnswer() {}, getConfig: () => new Promise(() => {}), ...workbench } },
+    window: { workbench: { onAnswer() {}, onBusinessState() {}, getConfig: () => new Promise(() => {}), ...workbench } },
     document: {
       getElementById(id) { if (!elements.has(id)) elements.set(id, element()); return elements.get(id); },
       querySelectorAll: () => [], createElement: element,
@@ -89,4 +89,21 @@ test('断句后提交一次转写，显示文字后再请求回答', async () =>
   assert.deepEqual(asked, [{ question: text, id, requestId: 'asr-1' }]);
   answer({ type: 'error', id, message: '回答服务忙' });
   assert.equal(elements.get('segments').children[0].children[1].textContent, text);
+});
+
+test('结束面试时停止采集，不把尚未提交的尾段送去转写', async () => {
+  let transcriptions = 0, endings = 0;
+  const { context, elements } = await workspace({
+    async transcribe() { transcriptions++; return { text: '尾段', requestId: 'asr-tail', elapsedMs: 10 }; },
+    async endInterview() { endings++; return { username: 'student' }; },
+  });
+  vm.runInContext("config = {practice:{threshold:0.015, silenceMs:500}, asr:{ready:true}}; showBusiness({username:'student', interview:{}})", context);
+  context.document.getElementById('source').value = 'system';
+  await elements.get('capture').onclick();
+  vm.runInContext('for (let i = 0; i < 3; i++) capture.segmenter.push(new Int16Array(1600), 0.1)', context);
+  await elements.get('interview-end').onclick();
+  await vm.runInContext('transcriptionQueue', context);
+  assert.equal(endings, 1);
+  assert.equal(transcriptions, 0);
+  assert.equal(elements.get('capture-state').textContent, '已停止');
 });

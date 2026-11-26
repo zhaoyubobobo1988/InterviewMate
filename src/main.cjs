@@ -3,13 +3,14 @@ const path = require('node:path');
 const fs = require('node:fs/promises');
 const { pathToFileURL } = require('node:url');
 const { performance } = require('node:perf_hooks');
-const { MAX_AUDIO_BYTES, DEFAULT_CONFIG, ANSWER_SKILLS, resolveSystemPrompt, validateConfig, loadConfig, saveConfig, hasServiceConfig, publicConfig, transcribeResult } = require('./core.cjs');
+const { MAX_AUDIO_BYTES, DEFAULT_CONFIG, ANSWER_SKILLS, resolveSystemPrompt, validateConfig, loadConfig, saveConfig, hasServiceConfig, publicConfig, headers, transcribeResult } = require('./core.cjs');
 const { KnowledgeStore } = require('./knowledge.cjs');
 const { ServerAnswers } = require('./server-answers.cjs');
+const { BusinessSession } = require('./business-session.cjs');
 
 const root = path.resolve(__dirname, '..');
 const configFile = path.join(root, 'local-data', 'config.local.json');
-const SERVICE_REQUIRED = '请先在“接口与设置”填写 InterviewMate 服务地址、转写模型和个人访问密钥';
+const SERVICE_REQUIRED = '请先登录校内账号，或配置旧版个人访问密钥';
 const assets = new Set(['index.html', 'styles.css', 'renderer.js', 'audio.js', 'pcm-worklet.js', 'knowledge.js']);
 protocol.registerSchemesAsPrivileged([{ scheme: 'workbench', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
 app.setName('InterviewMate');
@@ -19,6 +20,9 @@ let window, config, knowledge;
 const asrControllers = new Set();
 const answerControllers = new Map();
 const serverAnswers = new ServerAnswers();
+const business = new BusinessSession(path.join(root, 'local-data', 'device-credential'), state => {
+  if (window && !window.isDestroyed()) window.webContents.send('business:state', state);
+});
 
 function answerContext() {
   const sources = config.practice.serverKnowledge ? { enabled: false, strict: false, topK: 5, chunks: [] } : knowledge.forServer();
@@ -28,7 +32,7 @@ function answerContext() {
 async function serverDocuments(provider, options = {}) {
   if (!hasServiceConfig(provider)) throw new Error(SERVICE_REQUIRED);
   const response = await fetch(`${provider.baseUrl}/knowledge/documents`, {
-    ...options, headers: { Authorization: `Bearer ${provider.apiKey}` }, signal: AbortSignal.timeout(45000),
+    ...options, headers: headers(provider), signal: AbortSignal.timeout(45000),
   });
   const value = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(value.detail?.message || `服务端知识库返回 HTTP ${response.status}`);
@@ -88,7 +92,7 @@ app.whenReady().then(async () => {
     } catch (error) { console.error('系统音频采集失败:', error.message); callback(null); }
   });
   handle('config:get', () => ({
-    config: publicConfig(config), answerSkills: ANSWER_SKILLS, knowledge: knowledge.snapshot(), configFile, version: app.getVersion(),
+    config: publicConfig(config), answerSkills: ANSWER_SKILLS, knowledge: knowledge.snapshot(), configFile, version: app.getVersion(), business: business.state(),
     windowPrivacy: window.isContentProtected(),
   }));
   handle('window:privacy', enabled => {
@@ -98,6 +102,7 @@ app.whenReady().then(async () => {
   });
   handle('config:save', async input => {
     const next = validateConfig(input);
+    business.assertSameEndpoint(next.asr.baseUrl);
     next.practice.serverKnowledge = config.practice.serverKnowledge;
     if (!next.asr.apiKey && next.asr.baseUrl === config.asr.baseUrl) next.asr.apiKey = config.asr.apiKey;
     await saveConfig(configFile, next);
@@ -106,6 +111,7 @@ app.whenReady().then(async () => {
   });
   handle('config:reset', async () => {
     const next = structuredClone(DEFAULT_CONFIG);
+    business.assertSameEndpoint(next.asr.baseUrl);
     await saveConfig(configFile, next); config = next;
     return publicConfig(config);
   });
@@ -116,6 +122,12 @@ app.whenReady().then(async () => {
     config = next;
     return config.practice;
   });
+  handle('business:register', credentials => business.register(config.asr.baseUrl, credentials));
+  handle('business:login', credentials => business.login(config.asr.baseUrl, credentials));
+  handle('business:logout', () => business.logout());
+  handle('business:balance', () => business.refreshBalance());
+  handle('business:start', () => business.start());
+  handle('business:end', () => business.end());
   handle('knowledge:get', () => knowledge.snapshot());
   handle('knowledge:create', input => knowledge.createCollection(input));
   handle('knowledge:update', input => knowledge.updateCollection(input));
@@ -127,11 +139,11 @@ app.whenReady().then(async () => {
   handle('knowledge:settings', input => knowledge.saveSettings(input));
   handle('knowledge:search', question => knowledge.search(question));
   handle('server-knowledge:list', async () => ({
-    ...(await serverDocuments(config.asr)), enabled: config.practice.serverKnowledge,
+    ...(await serverDocuments(business.provider(config.asr))), enabled: config.practice.serverKnowledge,
   }));
   handle('server-knowledge:toggle', async enabled => {
     if (typeof enabled !== 'boolean') throw new Error('知识库开关无效');
-    if (enabled) await serverDocuments(config.asr);
+    if (enabled) await serverDocuments(business.provider(config.asr));
     const next = { ...config, practice: { ...config.practice, serverKnowledge: enabled } };
     await saveConfig(configFile, next);
     config = next;
@@ -139,7 +151,7 @@ app.whenReady().then(async () => {
   });
   handle('server-knowledge:upload', async kind => {
     if (!['reference', 'experience'].includes(kind)) throw new Error('请选择资料类别');
-    const provider = config.asr;
+    const provider = business.provider(config.asr);
     const selected = await dialog.showOpenDialog(window, {
       title: '选择要上传到个人知识库的文件', properties: ['openFile'],
       filters: [{ name: '知识库资料', extensions: ['pdf', 'docx', 'md'] }],
@@ -171,7 +183,7 @@ app.whenReady().then(async () => {
   });
   handle('audio:transcribe', async input => {
     if (!input || !(input.pcm instanceof ArrayBuffer) || !input.pcm.byteLength || input.pcm.byteLength > MAX_AUDIO_BYTES || input.pcm.byteLength % 2) throw new Error('音频必须为不超过 5 分钟的 16 kHz 单声道 Int16 PCM');
-    const provider = config.asr;
+    const provider = business.provider(config.asr, true);
     if (!hasServiceConfig(provider)) throw new Error(SERVICE_REQUIRED);
     if (!isRequestId(input.id)) throw new Error('无效的题目编号');
     const controller = new AbortController(); asrControllers.add(controller);
@@ -183,11 +195,11 @@ app.whenReady().then(async () => {
   });
   handle('answer:start', input => {
     if (!input || typeof input.question !== 'string' || !input.question.trim() || input.question.length > 20000) throw new Error('请输入 1–20000 字符的问题');
-    if (!hasServiceConfig(config.asr)) throw new Error(SERVICE_REQUIRED);
+    const provider = business.provider(config.asr, true);
+    if (!hasServiceConfig(provider)) throw new Error(SERVICE_REQUIRED);
     const { id, requestId } = input;
     if (!isRequestId(id) || (requestId !== undefined && !isRequestId(requestId))) throw new Error('无效的题目或转写编号');
     if (answerControllers.has(id)) throw new Error('此题正在回答');
-    const provider = config.asr;
     const context = answerContext();
     const controller = new AbortController();
     answerControllers.set(id, controller);

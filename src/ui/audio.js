@@ -69,9 +69,9 @@ class AudioCapture {
       this.generator.start();
     } catch (error) { await this.stop(); throw error; }
   }
-  async stop() {
+  async stop({ flush = true } = {}) {
     this.stopping = true; clearTimeout(this.endTimer);
-    this.segmenter.flush();
+    if (flush) this.segmenter.flush();
     if (this.generator) { this.generator.onended = null; this.generator.stop(); }
     this.stream?.getTracks().forEach(track => track.stop());
     this.worklet?.disconnect();

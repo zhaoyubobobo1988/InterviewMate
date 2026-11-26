@@ -39,6 +39,12 @@
         <span id="connection-note" class="connection-note">在接口与设置中填写个人访问密钥</span>
         <label class="button secondary" title="让支持的截屏、录屏和屏幕共享跳过此窗口"><input id="window-privacy" type="checkbox" disabled>窗口隐私</label>
       </div>
+      <section class="campus-bar" aria-label="校内账号与场次">
+        <button id="campus-account" class="button secondary" type="button">登录校内账号</button>
+        <span id="campus-status" role="status">未登录</span>
+        <button id="interview-start" class="button primary" type="button" hidden>开始面试</button>
+        <button id="interview-end" class="button secondary" type="button" hidden>结束面试</button>
+      </section>
       <section class="capture-bar" aria-label="采音控制">
         <label>采集音源<select id="source"><option value="microphone">麦克风</option><option value="system">系统声音（电脑播放）</option></select></label>
         <button id="capture" class="button primary"><span class="record-dot"></span><span id="capture-label">开始面试</span></button>
@@ -115,7 +121,26 @@
     </section>
     <section id="entitlements" class="view" hidden>
       <header class="page-header"><h1>个人权益</h1></header>
-      <div class="panel empty-state"><p>权益查询暂未接入。</p></div>
+      <section class="campus-panel settings-section">
+        <form id="campus-form">
+          <h2>校内账号</h2>
+          <label>用户名<input id="campus-username" maxlength="150" autocomplete="username" required></label>
+          <label>密码<input id="campus-password" type="password" maxlength="1024" autocomplete="current-password" required></label>
+          <div class="settings-actions">
+            <button id="campus-login" class="button primary" type="submit">登录</button>
+            <button id="campus-register" class="button secondary" type="button">注册并登录</button>
+          </div>
+        </form>
+        <div id="campus-signed-in" hidden>
+          <h2 id="campus-user"></h2>
+          <p id="campus-balance" role="status"></p>
+          <p id="campus-settlement" role="status" hidden></p>
+          <div class="settings-actions">
+            <button id="campus-refresh" class="button secondary" type="button">刷新余额</button>
+            <button id="campus-logout" class="button quiet" type="button">退出登录</button>
+          </div>
+        </div>
+      </section>
     </section>
     <div id="toast" class="toast" role="status" hidden></div>
   </main>

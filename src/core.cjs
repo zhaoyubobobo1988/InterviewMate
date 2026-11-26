@@ -108,7 +108,9 @@ function pcmToWav(pcm) {
 }
 
 function headers(provider) {
-  return provider.apiKey ? { Authorization: `Bearer ${provider.apiKey}` } : {};
+  const result = provider.apiKey ? { Authorization: 'Bearer ' + provider.apiKey } : {};
+  if (provider.interviewId) result['X-Interview-Session-Id'] = provider.interviewId;
+  return result;
 }
 
 async function transcribeResult(provider, pcm, signal, questionId) {
@@ -142,4 +144,4 @@ async function transcribe(provider, pcm, signal) {
   return (await transcribeResult(provider, pcm, signal)).text;
 }
 
-module.exports = { SAMPLE_RATE, MAX_AUDIO_BYTES, DEFAULT_CONFIG, ANSWER_SKILLS, resolveSystemPrompt, normalizeHotwords, validateConfig, loadConfig, saveConfig, hasServiceConfig, publicConfig, pcmToWav, transcribe, transcribeResult };
+module.exports = { SAMPLE_RATE, MAX_AUDIO_BYTES, DEFAULT_CONFIG, ANSWER_SKILLS, resolveSystemPrompt, normalizeHotwords, validateConfig, loadConfig, saveConfig, hasServiceConfig, publicConfig, headers, pcmToWav, transcribe, transcribeResult };

@@ -1,4 +1,5 @@
 const { createHash } = require('node:crypto');
+const { headers: serviceHeaders } = require('./core.cjs');
 
 async function checked(response) {
   if (response.ok) return response;
@@ -58,7 +59,7 @@ class ServerAnswers {
       this.cached = cached;
       cached.promise = (async () => {
         const response = await checked(await fetch(`${provider.baseUrl}/answer-context`, {
-          method: 'POST', signal: AbortSignal.timeout(30000), headers: { Authorization: `Bearer ${provider.apiKey}`, 'Content-Type': 'application/json' }, body,
+          method: 'POST', signal: AbortSignal.timeout(30000), headers: { ...serviceHeaders(provider), 'Content-Type': 'application/json' }, body,
         }));
         const value = await response.json();
         if (typeof value.contextId !== 'string' || !value.ready) throw new Error('服务端回答尚未就绪');
@@ -72,7 +73,7 @@ class ServerAnswers {
 
   async answer(provider, payload, question, onEvent, signal, ids = {}, useServerKnowledge = false) {
     signal.throwIfAborted();
-    const headers = { Authorization: "Bearer " + provider.apiKey, 'Content-Type': 'application/json' };
+    const headers = { ...serviceHeaders(provider), 'Content-Type': 'application/json' };
     const send = (route, body) => fetch(provider.baseUrl + route, {
       method: 'POST', signal, headers, body: JSON.stringify(body),
     });

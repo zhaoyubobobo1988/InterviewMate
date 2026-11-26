@@ -4,6 +4,7 @@ let longAudioMode = false;
 let frameCount = 0, byteCount = 0, segmentCount = 0, lastFrameAt, intervals = [];
 let transcriptionQueue = Promise.resolve(), pendingTranscriptions = 0, questionQueue = [], answering = false, currentAnswer;
 let toastTimer;
+let business = {}, businessBusy = false;
 let answerSkills = [], customSystemPrompt = '';
 const automaticAnswers = new Map();
 
@@ -54,11 +55,75 @@ function buildSkillOptions() {
     footer.append(label, current); card.append(input, mark, name, description, footer); $('skill-options').append(card);
   }
 }
+function readyForRequests() {
+  return business.username ? Boolean(business.interview) : Boolean(config?.asr.ready);
+}
+function reportServiceStatus() {
+  const { asr } = config;
+  $('asr-status').textContent = business.username ? '已登录' : asr.ready ? '已配置' : '待登录';
+  $('asr-dot').classList.toggle('connected', Boolean(business.username || asr.ready));
+  $('connection-note').textContent = business.username || asr.ready ? '转写模型 ' + asr.model : '请登录校内账号';
+}
+function durationText(seconds) {
+  const minutes = Math.floor(seconds / 60);
+  return (minutes ? minutes + ' 分 ' : '') + (seconds % 60) + ' 秒';
+}
+function showBusiness(value) {
+  const hadInterview = business.interview;
+  business = value || {};
+  const { username, balance, interview, settlement, notice } = business;
+  const signedIn = Boolean(username);
+  $('campus-form').hidden = signedIn;
+  $('campus-signed-in').hidden = !signedIn;
+  $('campus-account').textContent = signedIn ? '账号与余额' : '登录校内账号';
+  $('interview-start').hidden = !signedIn || Boolean(interview);
+  $('interview-end').hidden = !interview;
+  for (const id of ['campus-login', 'campus-register', 'campus-refresh', 'interview-start', 'interview-end']) {
+    $(id).disabled = businessBusy;
+  }
+  $('campus-logout').disabled = businessBusy || Boolean(interview);
+  $('campus-user').textContent = username || '';
+  $('campus-balance').textContent = balance
+    ? '赠送 ' + durationText(balance.gift_seconds) + ' · 付费 ' + durationText(balance.paid_seconds)
+    : '余额待刷新';
+  const charged = settlement ? '本场扣时 ' + durationText(settlement.charged_seconds) : '';
+  $('campus-settlement').textContent = charged;
+  $('campus-settlement').hidden = !settlement;
+  const total = balance ? '余额 ' + durationText(balance.gift_seconds + balance.paid_seconds) : '';
+  $('campus-status').textContent = signedIn
+    ? [username, interview ? '面试进行中' : charged, total, notice].filter(Boolean).join(' · ')
+    : '未登录';
+  if (!captureBusy) $('capture-label').textContent = signedIn ? '开始录音' : '开始面试';
+  if (hadInterview && !interview && captureSource !== 'selftest') void stopCapture('interview-ended');
+  if (config) reportServiceStatus();
+}
+async function businessAction(action) {
+  if (businessBusy) return false;
+  businessBusy = true;
+  showBusiness(business);
+  try {
+    showBusiness(await action());
+    return true;
+  } catch (error) {
+    toast(error.message);
+    return false;
+  } finally {
+    businessBusy = false;
+    showBusiness(business);
+  }
+}
+async function loginAccount(method) {
+  if (!$('campus-form').reportValidity()) return;
+  const credentials = { username: $('campus-username').value, password: $('campus-password').value };
+  if (await businessAction(() => window.workbench[method](credentials))) {
+    $('campus-password').value = '';
+    showView('workspace');
+  }
+}
 function updateConfig(value) {
   config = value;
   const { asr } = config;
-  $('asr-status').textContent = asr.ready ? '已配置' : '待配置';
-  $('asr-dot').classList.toggle('connected', asr.ready);
+  reportServiceStatus();
   $('asr-url').value = asr.baseUrl;
   $('asr-model').value = asr.model;
   const keyInput = $('asr-key');
@@ -70,7 +135,7 @@ function updateConfig(value) {
   $('asr-hotwords').value = asr.hotwords;
   $('auto-ask').checked = config.practice.autoAsk;
   updateAnswerStyle(config.practice);
-  $('connection-note').textContent = asr.ready ? `转写模型 ${asr.model}` : '在接口与设置中填写服务地址、转写模型和个人访问密钥';
+
   const transcriptHint = $('transcript-empty')?.querySelector('p');
   if (transcriptHint) transcriptHint.textContent = asr.ready ? '选择音源后点击“开始面试”，或导入 WAV 音频。' : '接入服务后开始识别，也可以先运行本地音频自检。';
   const answerHint = $('answer-empty')?.querySelector('p');
@@ -101,12 +166,12 @@ function transcriptCard(source, bytes) {
   item.append(heading, text, status); $('segments').prepend(item);
   return { item, text, status };
 }
-function showTranscription({ item, text, status }, result) {
+function showTranscription({ item, text, status }, result, id) {
   text.textContent = result.text || '这一段没有识别到文字';
   status.textContent = `识别完成 · 提交后 ${result.elapsedMs} ms`;
   if (result.text.trim()) {
     const ask = document.createElement('button'); ask.className = 'text-button'; ask.textContent = '用这句提问';
-    ask.onclick = () => enqueueQuestion(result.text, result.requestId); item.append(ask);
+    ask.onclick = () => enqueueQuestion(result.text, result.requestId, id); item.append(ask);
   }
 }
 function openAutomaticAnswer(id) {
@@ -130,7 +195,7 @@ function startAutomaticAnswer(id, result) {
 function newSegment(pcm, source = captureSource) {
   const card = transcriptCard(source, pcm.byteLength);
   const { item, text, status } = card;
-  if (source === 'selftest' || !config.asr.ready) {
+  if (source === 'selftest' || !readyForRequests()) {
     text.textContent = source === 'selftest' ? '本地分帧与断句自检片段' : '已采集到音频片段';
     status.textContent = source === 'selftest' ? '仅本地处理，未发送接口' : '语音识别未接入，片段未上传';
     return;
@@ -143,7 +208,7 @@ function newSegment(pcm, source = captureSource) {
     if (automatic) openAutomaticAnswer(id);
     try {
       const result = await window.workbench.transcribe(pcm, { id });
-      showTranscription(card, result);
+      showTranscription(card, result, id);
       startAutomaticAnswer(id, result);
     } catch (error) {
       text.textContent = '识别未完成'; status.textContent = error.message; item.classList.add('failed');
@@ -161,12 +226,12 @@ async function stopCapture(reason) {
   if (!capture || stopping) return;
   stopping = true;
   $('long-audio').disabled = true;
-  try { await capture.stop(); }
+  try { await capture.stop({ flush: reason !== 'interview-ended' }); }
   catch (error) { toast(error.message); }
   finally {
     capture = undefined; captureBusy = false; stopping = false;
     longAudioMode = false; updateAudioMode(); $('long-audio').disabled = false;
-    $('capture-label').textContent = '开始面试'; $('capture').classList.remove('recording');
+    $('capture-label').textContent = business.username ? '开始录音' : '开始面试'; $('capture').classList.remove('recording');
     $('capture-state').textContent = captureSource === 'selftest' ? '自检完成' : '已停止';
     $('self-test').disabled = false; $('source').disabled = false; $('meter-fill').style.width = '0%';
     $('capture').disabled = false;
@@ -175,6 +240,7 @@ async function stopCapture(reason) {
 }
 async function startCapture(source) {
   if (captureBusy) return;
+  if (business.username && !business.interview && source !== 'selftest') { toast('请先开始面试'); return; }
   captureBusy = true; captureSource = source; frameCount = 0; byteCount = 0; lastFrameAt = undefined; intervals = [];
   $('source').disabled = true; $('self-test').disabled = true; $('capture').disabled = true; $('long-audio').disabled = true;
   $('capture-state').textContent = source === 'selftest' ? '正在进行本地自检…' : '正在打开音源…';
@@ -187,15 +253,14 @@ async function startCapture(source) {
     updateAudioMode(); $('long-audio').disabled = false;
   } catch (error) { await stopCapture(); $('capture-state').textContent = '音源打开失败'; toast(error.message); }
 }
-function enqueueQuestion(question, requestId) {
-  if (!config.asr.ready) { toast('请先在“接口与设置”配置 InterviewMate 服务和个人访问密钥。'); return; }
-  questionQueue.push({ question, requestId }); queueStatus(); runNextQuestion();
+function enqueueQuestion(question, requestId, id) {
+  if (!readyForRequests()) { toast('请先登录并开始面试'); return; }
+  questionQueue.push({ question, requestId, id }); queueStatus(); runNextQuestion();
 }
 async function runNextQuestion() {
   if (answering || !questionQueue.length) return;
   answering = true;
-  const { question, requestId } = questionQueue.shift();
-  const id = crypto.randomUUID();
+  const { question, requestId, id } = questionQueue.shift();
   queueStatus();
   currentAnswer = createAnswerCard(question, id);
   updateStopButton();
@@ -289,6 +354,17 @@ privacyToggle.onchange = async () => {
   catch (error) { privacyToggle.checked = !enabled; toast(`窗口隐私切换失败：${error.message}`); }
   finally { privacyToggle.disabled = false; }
 };
+$('campus-account').onclick = () => showView('entitlements');
+$('campus-form').onsubmit = event => { event.preventDefault(); void loginAccount('loginAccount'); };
+$('campus-register').onclick = () => loginAccount('registerAccount');
+$('campus-logout').onclick = () => businessAction(() => window.workbench.logoutAccount());
+$('campus-refresh').onclick = () => businessAction(() => window.workbench.refreshBalance());
+$('interview-start').onclick = () => businessAction(() => window.workbench.startInterview());
+$('interview-end').onclick = () => businessAction(async () => {
+  if (captureSource !== 'selftest') await stopCapture('interview-ended');
+  return window.workbench.endInterview();
+});
+window.workbench.onBusinessState(showBusiness);
 $('capture').onclick = () => capture ? stopCapture() : startCapture($('source').value);
 $('long-audio').onclick = () => {
   longAudioMode = !longAudioMode;
@@ -298,7 +374,7 @@ $('long-audio').onclick = () => {
 $('self-test').onclick = () => startCapture('selftest');
 $('import-audio').onclick = () => {
   if (captureBusy) { toast('请先停止当前采音，再导入音频'); return; }
-  if (!config.asr.ready) { toast('请先在接口设置中配置 InterviewMate 服务和个人访问密钥'); return; }
+  if (!readyForRequests()) { toast('请先登录并开始面试'); return; }
   $('audio-file').click();
 };
 $('audio-file').onchange = async event => {
@@ -371,7 +447,7 @@ $('skills-form').onsubmit = async event => {
 };
 window.workbench.getConfig().then(result => {
   answerSkills = result.answerSkills;
-  buildSkillOptions(); updateConfig(result.config);
+  buildSkillOptions(); updateConfig(result.config); showBusiness(result.business);
   window.KnowledgeUI.init(result.knowledge, result.config.practice.serverKnowledge);
   $('config-path').textContent = result.configFile;
   $('version').textContent = `v${result.version}`;

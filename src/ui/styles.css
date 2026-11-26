@@ -91,11 +91,16 @@ h3 { font-size: 15px; line-height: 1.7; margin: 0; font-weight: 600; }
 .connection-strip strong { font-size: 10px; font-weight: 500; color: #756957; }
 .connection-strip .connection-note { color: #9d9385; }
 .connection-strip .button { margin-left: auto; min-height: 32px; padding: 6px 10px; }
+.campus-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 12px; color: #756957; font-size: 12px; }
+.campus-bar .button { min-height: 32px; }
+.campus-bar [role="status"] { flex: 1; }
+.campus-panel { max-width: 460px; padding: 24px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
+.campus-panel p { margin: 10px 0; color: #756957; line-height: 1.6; }
 .capture-bar {
   display: flex; align-items: center; gap: 10px; background: var(--surface); border: 1px solid var(--border);
   border-radius: 12px; padding: 15px 17px; margin-bottom: 20px; flex-wrap: wrap;
 }
-#workspace-overview[hidden] + .capture-bar { padding-block: 9px; margin-bottom: 14px; }
+#workspace-overview[hidden] ~ .capture-bar { padding-block: 9px; margin-bottom: 14px; }
 #workspace-overview-toggle { margin-left: auto; min-height: 32px; padding: 6px 10px; }
 .capture-bar > label:first-child { font-size: 10px; color: #938775; display: flex; flex-direction: column; gap: 5px; min-width: 143px; }
 .capture-bar select { border: 0; padding: 0 16px 0 0; font-size: 12px; color: #584e40; background: transparent; max-width: 188px; }
