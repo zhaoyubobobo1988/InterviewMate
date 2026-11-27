@@ -46,7 +46,8 @@ async function readEvents(response, onEvent) {
 }
 
 class ServerAnswers {
-  constructor() {
+  constructor(fetchService = fetch) {
+    this.fetchService = fetchService;
     this.cached = undefined;
     this.legacyAnswerBaseUrl = undefined;
   }
@@ -58,7 +59,7 @@ class ServerAnswers {
       const cached = { fingerprint };
       this.cached = cached;
       cached.promise = (async () => {
-        const response = await checked(await fetch(`${provider.baseUrl}/answer-context`, {
+        const response = await checked(await this.fetchService(`${provider.baseUrl}/answer-context`, {
           method: 'POST', signal: AbortSignal.timeout(30000), headers: { ...serviceHeaders(provider), 'Content-Type': 'application/json' }, body,
         }));
         const value = await response.json();
@@ -74,9 +75,21 @@ class ServerAnswers {
   async answer(provider, payload, question, onEvent, signal, ids = {}, useServerKnowledge = false) {
     signal.throwIfAborted();
     const headers = { ...serviceHeaders(provider), 'Content-Type': 'application/json' };
-    const send = (route, body) => fetch(provider.baseUrl + route, {
+    const send = (route, body) => this.fetchService(provider.baseUrl + route, {
       method: 'POST', signal, headers, body: JSON.stringify(body),
     });
+    const deliver = event => {
+      if (ids.question_id && event.question_id !== ids.question_id) throw new Error('回答的题目编号不匹配');
+      onEvent(event);
+    };
+    if (provider.interviewId && !useServerKnowledge) {
+      const { systemPrompt, styleName } = payload;
+      const response = await checked(await send('/answers/stream', {
+        question, ...ids, settings: { systemPrompt, styleName },
+      }));
+      return readEvents(response, deliver);
+    }
+
     let contextId = await this.context(provider, payload);
     let legacy = this.legacyAnswerBaseUrl === provider.baseUrl;
     let response;
@@ -85,12 +98,13 @@ class ServerAnswers {
       try {
         const body = { question, contextId };
         const current = useServerKnowledge ? { ...body, ...ids, knowledge_mode: 'server' } : { ...body, ...ids };
-        let upstream = legacy ? await send('/answers', body) : await send('/answers/stream', current);
+        const legacyBody = useServerKnowledge ? current : body;
+        let upstream = legacy ? await send('/answers', legacyBody) : await send('/answers/stream', current);
         if (!legacy && upstream.status === 404) {
           // The production endpoint uses the earlier SSE route and request schema.
           await upstream.body?.cancel();
           legacy = true;
-          upstream = await send('/answers', body);
+          upstream = await send('/answers', legacyBody);
         }
         response = await checked(upstream);
         if (legacy) this.legacyAnswerBaseUrl = provider.baseUrl;
@@ -101,10 +115,7 @@ class ServerAnswers {
         contextId = await this.context(provider, payload, contextId);
       }
     }
-    await readEvents(response, event => {
-      if (!legacy && ids.question_id && event.question_id !== ids.question_id) throw new Error('回答的题目编号不匹配');
-      onEvent(event);
-    });
+    await readEvents(response, legacy ? onEvent : deliver);
   }
 }
 

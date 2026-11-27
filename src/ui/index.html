@@ -11,12 +11,53 @@
   <script src="renderer.js" defer></script>
 </head>
 <body>
-  <aside id="sidebar" class="sidebar">
+  <main id="campus-access" class="campus-access" aria-labelledby="campus-access-title">
+    <figure class="campus-art">
+      <!-- Artwork from the supplied library, Rawpixel image 2694518. -->
+      <img src="mucha-login-background.jpg" alt="" width="3000" height="1622">
+      <figcaption class="campus-seasons" lang="en">
+        <span class="campus-season"><span class="sr-only">Winter</span></span>
+        <span class="campus-season"><span class="sr-only">Spring</span></span>
+        <span class="campus-season"><span class="sr-only">Summer</span></span>
+        <span class="campus-season"><span class="sr-only">Autumn</span></span>
+      </figcaption>
+    </figure>
+    <section class="campus-access-card settings-section">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">✳</span><strong>InterviewMate</strong></div>
+      <h1 id="campus-access-title">登录校内账号</h1>
+      <div id="campus-restore" class="campus-restore">
+        <p id="campus-restore-status" role="status">正在检查登录状态…</p>
+        <button id="campus-restore-retry" class="button secondary" type="button" hidden>重试</button>
+      </div>
+      <form id="campus-form" hidden>
+        <fieldset id="campus-fields">
+          <label>用户名<input id="campus-username" maxlength="150" autocomplete="username" aria-describedby="campus-username-hint campus-name-error" required></label>
+          <p id="campus-username-hint" class="campus-help" hidden>最多 8 个字</p>
+          <p id="campus-name-error" class="campus-error" role="alert" hidden></p>
+          <label><span id="campus-password-label">密码</span><input id="campus-password" type="password" maxlength="1024" autocomplete="current-password" required></label>
+          <p id="campus-password-hint" class="campus-help" hidden>最多 16 个字符</p>
+          <label id="campus-confirm-field" hidden>确认密码<input id="campus-confirm" type="password" maxlength="1024" autocomplete="new-password" disabled></label>
+          <button id="campus-reveal" class="button quiet campus-reveal" type="button" aria-pressed="false">显示密码</button>
+          <p id="campus-form-error" class="campus-error" role="alert" hidden></p>
+          <button id="campus-login" class="button primary campus-submit" type="submit">登录</button>
+          <div class="campus-mode"><span id="campus-mode-prompt">首次使用？</span><button id="campus-register" class="button quiet" type="button">注册账号</button></div>
+        </fieldset>
+      </form>
+      <button id="campus-connection" class="button quiet campus-connection" type="button" aria-controls="campus-connection-form" aria-expanded="false">连接设置</button>
+      <form id="campus-connection-form" class="campus-connection-form" hidden>
+        <label>校内服务地址<input id="campus-service-url" type="url" required></label>
+        <p id="campus-connection-error" class="campus-error" role="alert" hidden></p>
+        <button class="button secondary" type="submit">保存地址</button>
+      </form>
+    </section>
+  </main>
+  <aside id="sidebar" class="sidebar" hidden>
     <div class="sidebar-header">
       <div class="brand"><span class="brand-mark" aria-hidden="true">✳</span><div><strong>面试助理</strong><small>听见问题，练好回答</small></div></div>
       <button id="sidebar-toggle" class="sidebar-toggle" type="button" aria-controls="sidebar" aria-expanded="true" aria-label="收起左侧导航" title="收起左侧导航"></button>
     </div>
     <nav aria-label="主导航">
+      <button class="nav" data-view="home" title="首页"><span class="nav-home-icon" aria-hidden="true">⌂</span><span class="nav-label">首页</span></button>
       <button class="nav active" data-view="workspace" title="面试工作台"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M4 10h16M10 10v10"/></svg><span class="nav-label">面试工作台</span></button>
       <button class="nav" data-view="skills" title="回答风格 Skill"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z"/></svg><span class="nav-label">回答风格 Skill</span></button>
       <button class="nav" data-view="knowledge" title="知识库"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5c-3-2-6-2-9-1v15c3-1 6-1 9 1 3-2 6-2 9-1V4c-3-1-6-1-9 1zM12 5v15"/></svg><span class="nav-label">知识库</span></button>
@@ -25,14 +66,41 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3.5 2"/></svg>
         <span class="nav-label">面试记录</span>
       </button>
-      <button class="nav" data-view="entitlements" title="个人权益">
+      <button class="nav" data-view="entitlements" title="额度管理">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 4 7 3v5c0 3.5-2.5 6-7 8-4.5-2-7-4.5-7-8V7z"/><path d="m9 12 2 2 4-4"/></svg>
-        <span class="nav-label">个人权益</span>
+        <span class="nav-label">额度管理</span>
       </button>
     </nav>
     <div class="sidebar-bottom"><span class="local-dot"></span> 本地运行 <span id="version">v0.1.0</span></div>
   </aside>
-  <main>
+  <main id="workbench-main" hidden>
+    <section id="home" class="view" hidden aria-labelledby="home-title">
+      <header class="page-header"><h1 id="home-title">首页</h1></header>
+      <div class="home-panel">
+        <div>
+          <p class="home-label">可用时长</p>
+          <p id="home-balance" class="home-balance">—</p>
+          <p id="home-balance-note" class="home-note" role="status" hidden></p>
+        </div>
+        <div class="home-actions">
+          <p id="home-service" class="home-service" role="status">待登录</p>
+          <p id="home-service-detail" class="home-note" hidden></p>
+          <button id="home-start" class="button primary" type="button" disabled>开始面试</button>
+        </div>
+      </div>
+      <section class="home-audio settings-section" aria-labelledby="home-audio-title">
+        <h2 id="home-audio-title">音源检查</h2>
+        <label>麦克风<select id="microphone-device"><option value="">系统默认麦克风</option></select></label>
+        <div class="audio-check-row">
+          <button id="test-microphone" class="button secondary" type="button">测试麦克风</button>
+          <span id="microphone-test-status" role="status">待检查</span>
+        </div>
+        <div class="audio-check-row">
+          <button id="test-system" class="button secondary" type="button">测试系统声音</button>
+          <span id="system-test-status" role="status">电脑当前播放的声音</span>
+        </div>
+      </section>
+    </section>
     <section id="workspace" class="view" aria-label="面试工作台">
       <div id="workspace-overview" class="connection-strip">
         <span><i id="asr-dot"></i>InterviewMate 服务 <strong id="asr-status">待配置</strong></span>
@@ -40,13 +108,14 @@
         <label class="button secondary" title="让支持的截屏、录屏和屏幕共享跳过此窗口"><input id="window-privacy" type="checkbox" disabled>窗口隐私</label>
       </div>
       <section class="campus-bar" aria-label="校内账号与场次">
-        <button id="campus-account" class="button secondary" type="button">登录校内账号</button>
+        <button id="campus-account" class="button secondary" type="button">账号与余额</button>
         <span id="campus-status" role="status">未登录</span>
+        <span id="interview-notice" class="status-pill" role="status" hidden></span>
         <button id="interview-start" class="button primary" type="button" hidden>开始面试</button>
         <button id="interview-end" class="button secondary" type="button" hidden>结束面试</button>
       </section>
       <section class="capture-bar" aria-label="采音控制">
-        <label>采集音源<select id="source"><option value="microphone">麦克风</option><option value="system">系统声音（电脑播放）</option></select></label>
+        <label>采集音源<select id="source"><option value="dual">麦克风和系统声音</option><option value="microphone">麦克风</option><option value="system">系统声音（电脑播放）</option></select></label>
         <button id="capture" class="button primary"><span class="record-dot"></span><span id="capture-label">开始面试</span></button>
         <button id="long-audio" class="button secondary" aria-pressed="false" aria-describedby="segmentation-mode" title="开启后不按停顿分段，再次点击提交整段音频；单段最长 5 分钟">长音频处理</button>
         <button id="self-test" class="button secondary">本地音频自检</button>
@@ -57,11 +126,18 @@
         <button id="workspace-overview-toggle" class="button quiet" type="button" aria-controls="workspace-overview" aria-expanded="true">收起顶部</button>
       </section>
       <div class="workspace-grid">
-        <section class="panel transcript-panel"><div class="panel-header"><h2>识别记录 <span id="segment-count">0</span></h2><span id="segmentation-mode" class="muted" role="status">按停顿分句</span></div><div id="segments" class="scroll-area"><div id="transcript-empty" class="empty-state"><svg viewBox="0 0 48 48" aria-hidden="true"><rect x="18" y="7" width="12" height="23" rx="6"/><path d="M12 23a12 12 0 0024 0M24 35v7M18 42h12"/></svg><h3>先听一个问题</h3><p>点击“开始面试”，或运行本地音频自检。<br>接入识别接口后，文字会出现在这里。</p></div></div><div class="panel-footer">16 kHz · 单声道 · 每帧 100 ms</div></section>
+        <section class="panel transcript-panel">
+          <nav id="question-navigation" class="question-navigation" aria-label="问题列表" hidden>
+            <h2>问题列表</h2><div id="question-list"></div>
+          </nav>
+          <div class="panel-header"><h2>识别记录 <span id="segment-count">0</span></h2><span id="segmentation-mode" class="muted" role="status">按停顿分句</span></div>
+          <div id="segments" class="scroll-area"><div id="transcript-empty" class="empty-state"><svg viewBox="0 0 48 48" aria-hidden="true"><rect x="18" y="7" width="12" height="23" rx="6"/><path d="M12 23a12 12 0 0024 0M24 35v7M18 42h12"/></svg><h3>先听一个问题</h3><p>点击“开始面试”，或运行本地音频自检。<br>接入识别接口后，文字会出现在这里。</p></div></div>
+          <div class="panel-footer">16 kHz · 单声道 · 每帧 100 ms</div>
+        </section>
         <section class="panel answer-panel">
           <div class="panel-header"><div class="answer-heading"><h2>回答工作区</h2><span id="workspace-skill" class="small-pill">自定义</span></div><button id="stop-answer" class="text-button" disabled>停止生成</button></div>
           <div id="answers" class="scroll-area">
-            <div id="answer-empty" class="empty-state"><span class="empty-spark" aria-hidden="true">✳</span><h3>等待语音问题</h3><p>在“接口与设置”中配置服务，识别语音后即可生成回答。</p></div>
+            <div id="answer-empty" class="empty-state"><span class="empty-spark" aria-hidden="true">✳</span><h3>等待问题</h3><p>从识别记录里选择要回答的问题。</p></div>
           </div>
         </section>
       </div>
@@ -114,35 +190,59 @@
         <section class="practice-settings"><h2>采音偏好</h2><div class="settings-row"><label>断句静音窗口（毫秒）<input id="silence" type="number" min="250" max="2000" step="50" required></label><label>音量阈值<input id="threshold" type="number" min="0.001" max="0.2" step="0.001" required></label></div><p class="field-note">持续静音后提交一段音频。自动提问可在工作台开关。</p></section>
         <div class="settings-actions"><button type="submit" class="button primary">保存设置</button><button id="reset-settings" type="button" class="button secondary">恢复默认设置</button><span id="settings-result" role="status"></span></div><p class="config-path">本地配置 <span id="config-path"></span></p>
       </form>
+      <section class="settings-section home-audio" aria-labelledby="help-title">
+        <h2 id="help-title">使用说明与诊断</h2>
+        <p>连接校内 VPN，登录后检查两路音源，选择「开始面试」。结束后在「面试记录」查看问答和录音。</p>
+        <p>管理员联系方式 <span id="support-contact">请向校内试用组织者获取</span></p>
+        <button id="export-diagnostics" type="button" class="button secondary">导出脱敏诊断日志</button>
+        <p id="update-status" role="status">更新通道未配置</p>
+        <button id="install-update" type="button" class="button secondary" hidden>下载并安装更新</button>
+      </section>
     </section>
     <section id="interview-history" class="view" hidden>
       <header class="page-header"><h1>面试记录</h1></header>
-      <div class="panel empty-state"><p>记录保存暂未接入。</p></div>
+      <p id="history-status" role="status"></p>
+      <div id="history-list" class="history-list"></div>
+      <section id="history-detail" class="settings-section history-detail" hidden>
+        <div class="history-toolbar">
+          <h2 id="history-title"></h2>
+          <button id="history-export" type="button" class="button secondary">导出整场</button>
+          <button id="history-remove" type="button" class="button quiet">删除记录</button>
+        </div>
+        <div class="history-review">
+          <nav id="history-questions" class="history-list" aria-label="本场问题"></nav>
+          <div>
+            <h3 id="history-question"></h3>
+            <div id="history-answer" class="answer-body"></div>
+            <audio id="history-audio" controls hidden></audio>
+            <div id="history-audio-actions" hidden>
+              <button id="history-play" type="button" class="button secondary">播放录音</button>
+              <button id="history-save-audio" type="button" class="button quiet">下载本题录音</button>
+            </div>
+          </div>
+        </div>
+      </section>
     </section>
     <section id="entitlements" class="view" hidden>
-      <header class="page-header"><h1>个人权益</h1></header>
+      <header class="page-header"><h1>额度管理</h1></header>
       <section class="campus-panel settings-section">
-        <form id="campus-form">
-          <h2>校内账号</h2>
-          <label>用户名<input id="campus-username" maxlength="150" autocomplete="username" required></label>
-          <label>密码<input id="campus-password" type="password" maxlength="1024" autocomplete="current-password" required></label>
-          <div class="settings-actions">
-            <button id="campus-login" class="button primary" type="submit">登录</button>
-            <button id="campus-register" class="button secondary" type="button">注册并登录</button>
-          </div>
-        </form>
         <div id="campus-signed-in" hidden>
           <h2 id="campus-user"></h2>
           <p id="campus-balance" role="status"></p>
           <p id="campus-settlement" role="status" hidden></p>
           <div class="settings-actions">
-            <button id="campus-refresh" class="button secondary" type="button">刷新余额</button>
             <button id="campus-logout" class="button quiet" type="button">退出登录</button>
           </div>
         </div>
       </section>
+      <section id="campus-ledger" class="ledger-panel" aria-labelledby="ledger-title" hidden>
+        <h2 id="ledger-title">额度流水</h2>
+        <p id="ledger-status" role="status"></p>
+        <table id="ledger-table" hidden><thead><tr><th scope="col">时间</th><th scope="col">类型</th><th scope="col">时长变化</th></tr></thead><tbody id="ledger-entries"></tbody></table>
+        <button id="ledger-more" class="button secondary" type="button" hidden>加载更多</button>
+      </section>
     </section>
-    <div id="toast" class="toast" role="status" hidden></div>
   </main>
+  <div id="toast" class="toast" role="status" hidden></div>
 </body>
 </html>

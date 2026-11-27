@@ -1,37 +1,98 @@
-const { app, BrowserWindow, ipcMain, protocol, net, session, desktopCapturer, dialog, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, protocol, net, session, desktopCapturer, dialog, Menu, safeStorage, shell } = require('electron');
+const { existsSync, mkdirSync } = require('node:fs');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { pathToFileURL } = require('node:url');
 const { performance } = require('node:perf_hooks');
-const { MAX_AUDIO_BYTES, DEFAULT_CONFIG, ANSWER_SKILLS, resolveSystemPrompt, validateConfig, loadConfig, saveConfig, hasServiceConfig, publicConfig, headers, transcribeResult } = require('./core.cjs');
+const { release } = require('node:os');
+const { MAX_AUDIO_BYTES, DEFAULT_CONFIG, ANSWER_SKILLS, resolveSystemPrompt, validateConfig, loadConfig, saveConfig, hasServiceConfig, publicConfig, headers, transcribeResult, pcmToWav } = require('./core.cjs');
 const { KnowledgeStore } = require('./knowledge.cjs');
 const { ServerAnswers } = require('./server-answers.cjs');
 const { BusinessSession } = require('./business-session.cjs');
+const { createCampusConnection, loadCampusConnection } = require('./campus-connection.cjs');
+const { InterviewRecords } = require('./interview-records.cjs');
+const { AccountPreferences, accountKey } = require('./account-preferences.cjs');
+const { parseUpdateChannel, checkUpdate, downloadUpdate } = require('./updates.cjs');
 
-const root = path.resolve(__dirname, '..');
-const configFile = path.join(root, 'local-data', 'config.local.json');
-const SERVICE_REQUIRED = '请先登录校内账号，或配置旧版个人访问密钥';
-const assets = new Set(['index.html', 'styles.css', 'renderer.js', 'audio.js', 'pcm-worklet.js', 'knowledge.js']);
-protocol.registerSchemesAsPrivileged([{ scheme: 'workbench', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
 app.setName('InterviewMate');
-require('node:fs').mkdirSync(path.join(root, 'local-data', 'electron'), { recursive: true });
-app.setPath('userData', path.join(root, 'local-data', 'electron'));
-let window, config, knowledge;
+const root = path.resolve(__dirname, '..');
+const workspaceData = app.isPackaged ? app.getPath('userData') : path.join(root, 'local-data');
+const demoMode = !app.isPackaged && existsSync(path.join(workspaceData, 'https-demo.enabled'));
+const dataDirectory = demoMode ? path.join(workspaceData, 'https-demo-data') : workspaceData;
+const configFile = path.join(dataDirectory, 'config.local.json');
+const SERVICE_REQUIRED = '请检查校内服务地址和转写模型配置';
+const assets = new Set(['index.html', 'styles.css', 'renderer.js', 'audio.js', 'pcm-worklet.js', 'knowledge.js', 'mucha-login-background.jpg', 'mucha-season-wordmarks.png']);
+protocol.registerSchemesAsPrivileged([{ scheme: 'workbench', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
+mkdirSync(path.join(dataDirectory, 'electron'), { recursive: true });
+app.setPath('userData', path.join(dataDirectory, 'electron'));
+let window, config, sharedConfig, knowledge, business, serverAnswers, fetchService, preferenceKey;
+const records = new InterviewRecords(path.join(dataDirectory, 'interview-records'));
+const preferences = new AccountPreferences(path.join(dataDirectory, 'account-preferences.json'));
+const diagnostics = [];
+let recordedScene, settledScene, recordsWarning;
+let update = { message: '更新通道未配置' }, installingUpdate = false;
 const asrControllers = new Set();
 const answerControllers = new Map();
-const serverAnswers = new ServerAnswers();
-const business = new BusinessSession(path.join(root, 'local-data', 'device-credential'), state => {
-  if (window && !window.isDestroyed()) window.webContents.send('business:state', state);
-});
 
-function answerContext() {
+async function accountResult(action) {
+  let failure;
+  try { await action(); }
+  catch (error) { failure = error; }
+  try {
+    if (business.account) {
+      const key = accountKey(business.account, demoMode);
+      if (preferenceKey !== key) {
+        const defaults = { practice: DEFAULT_CONFIG.practice, hotwords: '', windowPrivacy: false, windowOpacity: 1 };
+        const legacy = { ...defaults, practice: sharedConfig.practice, hotwords: sharedConfig.asr.hotwords };
+        config = { asr: { ...sharedConfig.asr, hotwords: '' }, practice: structuredClone(defaults.practice) };
+        const saved = await preferences.load(key, legacy, defaults);
+        if (!business.account || accountKey(business.account, demoMode) !== key) return { business: business.state() };
+        config = validateConfig({ asr: { ...sharedConfig.asr, hotwords: saved.hotwords }, practice: saved.practice });
+        if (window.isContentProtected() !== (saved.windowPrivacy === true)) window.setContentProtection(saved.windowPrivacy === true);
+        const opacity = typeof saved.windowOpacity === 'number' && saved.windowOpacity >= 0.2 && saved.windowOpacity <= 1 ? saved.windowOpacity : 1;
+        if (window.getOpacity() !== opacity) window.setOpacity(opacity);
+        preferenceKey = key;
+      }
+    }
+  } catch (error) { failure ||= new Error('读取本地账号设置失败，请检查数据目录', { cause: error }); }
+  return { business: business.state(), ...(failure && { error: { code: failure.code, message: failure.message } }) };
+}
+
+async function savePersonalSettings(next, windowPrivacy = window.isContentProtected()) {
+  const account = business.account;
+  const key = accountKey(account, demoMode);
+  await preferences.save(key, { practice: next.practice, hotwords: next.asr.hotwords, windowPrivacy });
+  if (business.account === account) config = next;
+}
+
+function logRequest(name, status) {
+  diagnostics.push({ time: new Date().toISOString(), operation: name, status });
+  if (diagnostics.length > 150) diagnostics.shift();
+}
+
+function updateStatus() { return { message: update.message, available: Boolean(update.available) }; }
+
+async function refreshUpdate(campus) {
+  if (!app.isPackaged || !campus?.updates) return;
+  try {
+    const channel = parseUpdateChannel(campus.updates);
+    update = await checkUpdate(channel, {
+      version: app.getVersion(), arch: process.arch, windowsBuild: Number(release().split('.')[2]),
+    }, fetchService);
+  } catch (error) { update = { message: '更新检查失败 · ' + error.message }; }
+  if (window && !window.isDestroyed()) window.webContents.send('update:status', updateStatus());
+}
+
+function answerContext(forCampus) {
+  const settings = { systemPrompt: resolveSystemPrompt(config.practice), styleName: ANSWER_SKILLS.find(skill => skill.id === config.practice.answerSkill).name };
+  if (forCampus && !config.practice.serverKnowledge) return settings;
   const sources = config.practice.serverKnowledge ? { enabled: false, strict: false, topK: 5, chunks: [] } : knowledge.forServer();
-  return { systemPrompt: resolveSystemPrompt(config.practice), styleName: ANSWER_SKILLS.find(skill => skill.id === config.practice.answerSkill).name, knowledge: sources };
+  return { ...settings, knowledge: sources };
 }
 
 async function serverDocuments(provider, options = {}) {
   if (!hasServiceConfig(provider)) throw new Error(SERVICE_REQUIRED);
-  const response = await fetch(`${provider.baseUrl}/knowledge/documents`, {
+  const response = await fetchService(`${provider.baseUrl}/knowledge/documents`, {
     ...options, headers: headers(provider), signal: AbortSignal.timeout(45000),
   });
   const value = await response.json().catch(() => ({}));
@@ -58,76 +119,223 @@ function ownPage(url) {
   catch { return false; }
 }
 
-function handle(name, action) {
+function handle(name, action, { beforeLogin = false } = {}) {
   ipcMain.handle(name, async (event, value) => {
     if (event.sender !== window?.webContents || !ownPage(event.senderFrame.url)) throw new Error('拒绝非工作台页面请求');
-    return action(value);
+    if (!beforeLogin && !business.signedIn) throw new Error('请先登录校内账号');
+    try {
+      const result = await action(value);
+      logRequest(name, result?.error ? 'failed' : 'ok');
+      return result;
+    } catch (error) {
+      logRequest(name, 'failed');
+      throw error;
+    }
   });
 }
 
 function emit(value) {
-  if (window && !window.isDestroyed()) window.webContents.send('answer:event', value);
+  if (business.signedIn && window && !window.isDestroyed()) window.webContents.send('answer:event', value);
+}
+
+function rememberRecord(work) {
+  work.catch(error => {
+    recordsWarning = '部分面试记录未能保存，请检查本地目录';
+    console.error(recordsWarning, error.message);
+  });
 }
 
 app.whenReady().then(async () => {
+  let campus;
+  if (demoMode) {
+    const { startLocalHttpsDemo } = require('../scripts/local-https.cjs');
+    const demo = await startLocalHttpsDemo(dataDirectory);
+    app.once('will-quit', event => {
+      event.preventDefault();
+      demo.close().catch(error => console.error(error.message)).finally(() => app.quit());
+    });
+    campus = createCampusConnection(demo.profile);
+    console.log('本机 HTTPS 演示地址 ' + campus.baseUrl);
+  } else {
+    campus = await loadCampusConnection(path.join(root, 'campus-connection.json'));
+  }
+  fetchService = campus?.fetch ?? fetch;
   config = await loadConfig(configFile, { saveMigration: true });
-  knowledge = await KnowledgeStore.open(path.join(root, 'local-data', 'knowledge.json'));
+  if (demoMode || (campus && config.asr.baseUrl === DEFAULT_CONFIG.asr.baseUrl)) {
+    config.asr = { ...config.asr, baseUrl: campus.baseUrl, apiKey: '' };
+    if (!demoMode) await saveConfig(configFile, config);
+  }
+  sharedConfig = config;
+  knowledge = await KnowledgeStore.open(path.join(dataDirectory, 'knowledge.json'));
+  serverAnswers = new ServerAnswers(fetchService);
+  business = new BusinessSession(path.join(dataDirectory, 'device-credential'), state => {
+    const { account } = business;
+    if (account && state.interview && state.interview.interview_session_id !== recordedScene) {
+      recordedScene = state.interview.interview_session_id;
+      rememberRecord(records.begin(account, state.interview));
+    }
+    if (account && state.settlement && state.settlement.interview_session_id !== settledScene) {
+      settledScene = state.settlement.interview_session_id;
+      rememberRecord(records.finish(account, state.settlement));
+    }
+    if (!window || window.isDestroyed()) return;
+    if (state.username) {
+      window.webContents.send('business:state', state);
+      return;
+    }
+    preferenceKey = undefined;
+    config = sharedConfig;
+    if (window.isContentProtected()) window.setContentProtection(false);
+    if (window.getOpacity() !== 1) window.setOpacity(1);
+    for (const controller of asrControllers) controller.abort();
+    for (const controller of answerControllers.values()) controller.abort();
+    window.webContents.reload();
+  }, safeStorage, fetchService);
+  const assertEndpoint = baseUrl => {
+    if (demoMode && baseUrl !== campus.baseUrl) throw new Error('本机 HTTPS 演示使用自动分配的服务地址');
+    business.assertSameEndpoint(baseUrl);
+  };
   protocol.handle('workbench', request => {
     const url = new URL(request.url);
     const file = url.pathname.slice(1) || 'index.html';
     if (url.hostname !== 'app' || !assets.has(file)) return new Response('Not found', { status: 404 });
     return net.fetch(pathToFileURL(path.join(__dirname, 'ui', file)).href);
   });
-  session.defaultSession.setPermissionCheckHandler((contents, permission, origin) => contents === window?.webContents && ownPage(origin) && ['media', 'display-capture'].includes(permission));
+  session.defaultSession.setPermissionCheckHandler((contents, permission, origin) => business.signedIn && contents === window?.webContents && ownPage(origin) && ['media', 'display-capture'].includes(permission));
   session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
-    const allowed = contents === window?.webContents && ownPage(details.requestingUrl);
+    const allowed = business.signedIn && contents === window?.webContents && ownPage(details.requestingUrl);
     callback(allowed && (permission === 'display-capture' || (permission === 'media' && !details.mediaTypes?.includes('video'))));
   });
   session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
-    if (!request.userGesture || !ownPage(request.securityOrigin)) return callback(null);
+    if (!business.signedIn || !request.userGesture || !ownPage(request.securityOrigin)) return callback(null);
     try {
       const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
       if (!sources.length) return callback(null);
       callback({ video: sources[0], audio: 'loopback' });
     } catch (error) { console.error('系统音频采集失败:', error.message); callback(null); }
   });
+  handle('connection:get', () => config.asr.baseUrl, { beforeLogin: true });
+  handle('connection:save', async baseUrl => {
+    const next = validateConfig({ ...config, asr: { ...config.asr, baseUrl } });
+    assertEndpoint(next.asr.baseUrl);
+    if (next.asr.baseUrl !== config.asr.baseUrl) next.asr.apiKey = '';
+    await saveConfig(configFile, next);
+    sharedConfig = config = next;
+    return config.asr.baseUrl;
+  }, { beforeLogin: true });
   handle('config:get', () => ({
     config: publicConfig(config), answerSkills: ANSWER_SKILLS, knowledge: knowledge.snapshot(), configFile, version: app.getVersion(), business: business.state(),
-    windowPrivacy: window.isContentProtected(),
+    windowPrivacy: window.isContentProtected(), supportContact: campus?.supportContact || '', update: updateStatus(),
   }));
-  handle('window:privacy', enabled => {
+  handle('window:privacy', async enabled => {
     if (typeof enabled !== 'boolean') throw new Error('窗口隐私设置无效');
+    await savePersonalSettings(config, enabled);
     window.setContentProtection(enabled);
     return window.isContentProtected();
   });
   handle('config:save', async input => {
     const next = validateConfig(input);
-    business.assertSameEndpoint(next.asr.baseUrl);
+    assertEndpoint(next.asr.baseUrl);
     next.practice.serverKnowledge = config.practice.serverKnowledge;
     if (!next.asr.apiKey && next.asr.baseUrl === config.asr.baseUrl) next.asr.apiKey = config.asr.apiKey;
-    await saveConfig(configFile, next);
-    config = next;
+    const shared = { asr: { ...next.asr, hotwords: sharedConfig.asr.hotwords }, practice: sharedConfig.practice };
+    await savePersonalSettings(next);
+    await saveConfig(configFile, shared);
+    sharedConfig = shared;
     return publicConfig(config);
   });
   handle('config:reset', async () => {
-    const next = structuredClone(DEFAULT_CONFIG);
-    business.assertSameEndpoint(next.asr.baseUrl);
-    await saveConfig(configFile, next); config = next;
+    const next = { asr: { ...config.asr, hotwords: '' }, practice: structuredClone(DEFAULT_CONFIG.practice) };
+    await savePersonalSettings(next, false);
+    await preferences.save(accountKey(business.account, demoMode), { windowOpacity: 1 });
+    window.setContentProtection(false);
+    window.setOpacity(1);
     return publicConfig(config);
   });
   handle('skills:save', async input => {
     if (!input || typeof input.answerSkill !== 'string') throw new Error('请选择回答风格 Skill');
     const next = validateConfig({ ...config, practice: { ...config.practice, answerSkill: input.answerSkill, systemPrompt: input.systemPrompt } });
-    await saveConfig(configFile, next);
-    config = next;
+    await savePersonalSettings(next);
     return config.practice;
   });
-  handle('business:register', credentials => business.register(config.asr.baseUrl, credentials));
-  handle('business:login', credentials => business.login(config.asr.baseUrl, credentials));
+  handle('business:restore', () => accountResult(() => business.restore(config.asr.baseUrl)), { beforeLogin: true });
+  handle('business:register', credentials => accountResult(() => business.register(config.asr.baseUrl, credentials)), { beforeLogin: true });
+  handle('business:login', credentials => accountResult(() => business.login(config.asr.baseUrl, credentials)), { beforeLogin: true });
   handle('business:logout', () => business.logout());
   handle('business:balance', () => business.refreshBalance());
+  handle('business:ledger', offset => business.ledger(offset));
   handle('business:start', () => business.start());
   handle('business:end', () => business.end());
+  handle('diagnostics:export', async () => {
+    const selected = await dialog.showSaveDialog(window, {
+      defaultPath: 'InterviewMate-诊断.json', filters: [{ name: '诊断记录', extensions: ['json'] }],
+    });
+    if (selected.canceled) return false;
+    await fs.writeFile(selected.filePath, JSON.stringify({ version: app.getVersion(), demo: demoMode, events: diagnostics }, null, 2));
+    return true;
+  });
+  handle('update:install', async () => {
+    if (installingUpdate || !update.available) return false;
+    if (business.interview) throw new Error('请结束当前面试后安装更新');
+    installingUpdate = true;
+    let file;
+    try {
+      file = await downloadUpdate(update.available, path.join(dataDirectory, 'updates'), fetchService);
+      const { response } = await dialog.showMessageBox(window, {
+        type: 'info', message: '已校验更新包，安装 ' + update.available.version + '？',
+        buttons: ['稍后', '安装'], defaultId: 0, cancelId: 0,
+      });
+      if (response !== 1) return false;
+      if (business.interview) throw new Error('请结束当前面试后安装更新');
+      const failure = await shell.openPath(file);
+      if (failure) throw new Error('无法启动更新安装程序');
+      file = undefined;
+      app.quit();
+      return true;
+    } finally {
+      installingUpdate = false;
+      if (file) await fs.rm(file, { force: true });
+    }
+  });
+  handle('records:list', async () => ({ entries: await records.snapshot(business.account), warning: recordsWarning }));
+  handle('records:audio', ({ id, questionId }) => records.audio(business.account, id, questionId));
+  handle('records:save-audio', async ({ id, questionId }) => {
+    const wav = await records.audio(business.account, id, questionId);
+    const selected = await dialog.showSaveDialog(window, { defaultPath: '面试录音.wav', filters: [{ name: 'WAV 音频', extensions: ['wav'] }] });
+    if (selected.canceled) return false;
+    await fs.writeFile(selected.filePath, wav);
+    return true;
+  });
+  handle('records:export', async id => {
+    const { account } = business;
+    const selected = await dialog.showOpenDialog(window, { title: '选择面试记录的导出目录', properties: ['openDirectory', 'createDirectory'] });
+    return selected.canceled ? null : records.export(account, id, selected.filePaths[0]);
+  });
+  handle('records:remove', async id => {
+    const { account, interview } = business;
+    if (interview?.interview_session_id === id) throw new Error('请先结束本场面试');
+    await records.get(account, id);
+    const { response } = await dialog.showMessageBox(window, {
+      type: 'warning', message: '删除这场面试记录和录音？', buttons: ['取消', '删除'], defaultId: 0, cancelId: 0,
+    });
+    return response === 1 && records.remove(account, id);
+  });
+  handle('service:status', async () => {
+    const provider = business.provider(config.asr);
+    const fetchStatus = async url => {
+      const response = await fetchService(url, { headers: headers(provider), redirect: 'error', signal: AbortSignal.timeout(5000) });
+      if (!response.ok) throw new Error(`服务状态返回 HTTP ${response.status}`);
+      return response.json();
+    };
+    const [asr, answer] = await Promise.allSettled([
+      fetchStatus(provider.baseUrl.replace(/\/v1$/, '') + '/health'),
+      fetchStatus(provider.baseUrl + '/answers/health'),
+    ]);
+    return {
+      asr: asr.status === 'fulfilled' && asr.value?.status === 'ready' && asr.value.model === provider.model,
+      answer: answer.status === 'fulfilled' && answer.value?.ready === true,
+    };
+  });
   handle('knowledge:get', () => knowledge.snapshot());
   handle('knowledge:create', input => knowledge.createCollection(input));
   handle('knowledge:update', input => knowledge.updateCollection(input));
@@ -143,17 +351,22 @@ app.whenReady().then(async () => {
   }));
   handle('server-knowledge:toggle', async enabled => {
     if (typeof enabled !== 'boolean') throw new Error('知识库开关无效');
-    if (enabled) await serverDocuments(business.provider(config.asr));
+    if (enabled) {
+      const { documents } = await serverDocuments(business.provider(config.asr));
+      if (!documents.length || documents.some(document => document.index_status !== 'ready')) {
+        throw new Error('请等所有资料处理就绪，再开启服务端知识库');
+      }
+    }
     const next = { ...config, practice: { ...config.practice, serverKnowledge: enabled } };
-    await saveConfig(configFile, next);
-    config = next;
+    await savePersonalSettings(next);
     return enabled;
   });
-  handle('server-knowledge:upload', async kind => {
+  handle('server-knowledge:upload', async ({ kind, documentId }) => {
     if (!['reference', 'experience'].includes(kind)) throw new Error('请选择资料类别');
+    if (documentId !== undefined && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(documentId)) throw new Error('无效的资料编号');
     const provider = business.provider(config.asr);
     const selected = await dialog.showOpenDialog(window, {
-      title: '选择要上传到个人知识库的文件', properties: ['openFile'],
+      title: documentId ? '选择原资料文件重新处理' : '选择要上传到个人知识库的文件', properties: ['openFile'],
       filters: [{ name: '知识库资料', extensions: ['pdf', 'docx', 'md'] }],
     });
     if (selected.canceled) return null;
@@ -166,6 +379,7 @@ app.whenReady().then(async () => {
     const form = new FormData();
     form.set('file', new Blob([data]), path.basename(file));
     form.set('kind', kind);
+    if (documentId) form.set('document_id', documentId);
     return serverDocuments(provider, { method: 'POST', body: form });
   });
   handle('knowledge:import', async collectionId => {
@@ -186,10 +400,13 @@ app.whenReady().then(async () => {
     const provider = business.provider(config.asr, true);
     if (!hasServiceConfig(provider)) throw new Error(SERVICE_REQUIRED);
     if (!isRequestId(input.id)) throw new Error('无效的题目编号');
+    const account = business.account;
+    const pcm = Buffer.from(input.pcm);
     const controller = new AbortController(); asrControllers.add(controller);
     const start = performance.now();
     try {
-      const result = await transcribeResult(provider, Buffer.from(input.pcm), controller.signal, input.id);
+      const result = await transcribeResult(provider, pcm, controller.signal, input.id, fetchService);
+      rememberRecord(records.updateQuestion(account, provider.interviewId, { id: input.id, text: result.text }, pcmToWav(pcm)));
       return { text: result.text, requestId: result.request_id, elapsedMs: Math.round(performance.now() - start) };
     } finally { asrControllers.delete(controller); }
   });
@@ -200,13 +417,25 @@ app.whenReady().then(async () => {
     const { id, requestId } = input;
     if (!isRequestId(id) || (requestId !== undefined && !isRequestId(requestId))) throw new Error('无效的题目或转写编号');
     if (answerControllers.has(id)) throw new Error('此题正在回答');
-    const context = answerContext();
+    const context = answerContext(Boolean(provider.interviewId));
+    const account = business.account;
+    const question = input.question.trim();
+    let answer = '';
     const controller = new AbortController();
+    const publishEvent = timedEvents(controller, id);
+    const rememberAnswer = status => rememberRecord(records.updateQuestion(account, provider.interviewId, { id, text: question, answer, status }));
     answerControllers.set(id, controller);
-    serverAnswers.answer(provider, context, input.question.trim(), timedEvents(controller, id), controller.signal,
+    serverAnswers.answer(provider, context, question, event => {
+      if (event.type === 'delta') answer += event.delta;
+      publishEvent(event);
+    }, controller.signal,
       { question_id: id, request_id: requestId }, config.practice.serverKnowledge)
-      .catch(error => emit({ id, type: controller.signal.aborted ? 'cancelled' : 'error',
-        message: controller.signal.aborted ? '已停止生成' : error.message }))
+      .then(() => rememberAnswer('done'))
+      .catch(error => {
+        const type = controller.signal.aborted ? 'cancelled' : 'error';
+        rememberAnswer(type);
+        emit({ id, type, message: controller.signal.aborted ? '已停止生成' : error.message });
+      })
       .finally(() => answerControllers.delete(id));
     return { started: true };
   });
@@ -218,7 +447,8 @@ app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   window = new BrowserWindow({
     width: 1380, height: 900, minWidth: 940, minHeight: 660,
-    title: 'InterviewMate · 面试助理', backgroundColor: '#faf9f5', show: false,
+    title: demoMode ? 'InterviewMate · 本机 HTTPS 演示' : 'InterviewMate · 面试助理',
+    backgroundColor: '#faf9f5', show: false,
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -228,7 +458,10 @@ app.whenReady().then(async () => {
     event.preventDefault();
     const opacityPercent = Math.round(window.getOpacity() * 100);
     const step = input.key === 'ArrowUp' ? -10 : 10;
-    window.setOpacity(Math.max(20, Math.min(100, opacityPercent + step)) / 100);
+    const opacity = Math.max(20, Math.min(100, opacityPercent + step)) / 100;
+    window.setOpacity(opacity);
+    if (business.account) preferences.save(accountKey(business.account, demoMode), { windowOpacity: opacity })
+      .catch(() => logRequest('window:opacity', 'failed'));
   });
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.webContents.on('render-process-gone', (_event, details) => console.error('页面进程退出:', details.reason));
@@ -238,7 +471,8 @@ app.whenReady().then(async () => {
     for (const controller of answerControllers.values()) controller.abort();
     window = undefined;
   });
-  await window.loadURL('workbench://app/index.html');
-  console.log('面试助理已启动；未配置接口时不会请求外部 AI 或 ASR 服务。');
+  await window.loadURL('workbench://app/index.html' + (demoMode ? '?local-https-demo' : ''));
+  void refreshUpdate(campus);
+  console.log(demoMode ? '本机 HTTPS 演示已就绪。' : '面试助理已启动；未配置接口时不会请求外部 AI 或 ASR 服务。');
 }).catch(error => { console.error(error.message); dialog.showErrorBox('面试助理启动失败', error.message); app.quit(); });
 app.on('window-all-closed', () => app.quit());

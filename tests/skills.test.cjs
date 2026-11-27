@@ -32,12 +32,17 @@ test('实际主进程 Skill IPC 只改风格，四种内置与自定义规则真
   const submitted = [];
   const server = http.createServer(async (request, response) => {
     const chunks = []; for await (const part of request) chunks.push(part);
-    submitted.push({ route: request.url, auth: request.headers.authorization, body: JSON.parse(Buffer.concat(chunks)) });
-    if (request.url === '/v1/answer-context') {
+    const fixture = {
+      '/v1/account/login': { token: 'ims_skill_test' },
+      '/v1/account/balance': { gift_seconds: 600, paid_seconds: 0 },
+      '/v1/interviews/start': { interview_session_id: 'skill-interview', last_heartbeat_seq: 0 },
+    }[request.url];
+    if (fixture) {
       response.setHeader('Content-Type', 'application/json');
-      response.end('{"contextId":"skill-context","ready":true}');
+      response.end(JSON.stringify(fixture));
       return;
     }
+    submitted.push({ route: request.url, auth: request.headers.authorization, interview: request.headers['x-interview-session-id'], body: JSON.parse(Buffer.concat(chunks)) });
     response.setHeader('Content-Type', 'text/event-stream');
     const questionId = submitted.at(-1).body.question_id;
     const events = [{ type: 'delta', delta: '测试答案' }, { type: 'done' }];
@@ -60,21 +65,28 @@ test('实际主进程 Skill IPC 只改风格，四种内置与自定义规则真
         send(_channel, value) { events.push(value); if (value.type === 'done' || value.type === 'error') finish(value); },
       };
     }
-    once() {} on() {} isDestroyed() { return false; } isContentProtected() { return false; } async loadURL() {}
+    once() {} on() {} isDestroyed() { return false; } isContentProtected() { return false; }
+    getOpacity() { return 1; }
+    async loadURL() {}
   }
   const electron = {
     app: { setName() {}, setPath() {}, on() {}, getVersion: () => 'test', quit() {}, whenReady: () => ({ then(action) { ready = Promise.resolve().then(action); return ready; } }) },
     BrowserWindow: Window, ipcMain: { handle: (name, callback) => handlers.set(name, callback) },
     protocol: { registerSchemesAsPrivileged() {}, handle() {} }, net: {}, desktopCapturer: {}, Menu: { setApplicationMenu() {} },
     session: { defaultSession: { setPermissionCheckHandler() {}, setPermissionRequestHandler() {}, setDisplayMediaRequestHandler() {} } },
+    safeStorage: { async encryptStringAsync() { return Buffer.from('encrypted test session'); } },
     dialog: { showErrorBox(_title, message) { throw new Error(message); } },
   };
   vm.runInNewContext(await fs.readFile(path.join(__dirname, '../src/main.cjs'), 'utf8'), {
     require: name => name === 'electron' ? electron : name.startsWith('./') ? require(`../src/${name.slice(2)}`) : require(name),
-    __dirname: path.join(root, 'src'), URL, Response, AbortController, console: { log() {}, error() {} },
+    __dirname: path.join(root, 'src'), URL, Response, fetch, AbortController, structuredClone, console: { log() {}, error() {} },
   });
   await ready;
   const event = { sender: window.webContents, senderFrame: { url: 'workbench://app/index.html' } };
+  await assert.rejects(handlers.get('config:get')(event), /请先登录校内账号/);
+  const login = await handlers.get('business:login')(event, { username: 'student', password: 'test-password' });
+  assert.equal(login.business.username, 'student');
+  await handlers.get('business:start')(event);
   const catalog = await handlers.get('config:get')(event);
   assert.equal(catalog.answerSkills.length, 5);
   for (const skill of core.ANSWER_SKILLS) {
@@ -91,16 +103,16 @@ test('实际主进程 Skill IPC 只改风格，四种内置与自定义规则真
     assert.equal((await done).type, 'done');
     await new Promise(resolve => setImmediate(resolve));
     const request = submitted.at(-1);
-    const contextRequest = submitted.at(-2);
-    assert.equal(contextRequest.route, '/v1/answer-context');
-    assert.equal(contextRequest.auth, 'Bearer personal-test-key');
-    assert.equal(contextRequest.body.systemPrompt, skill.id === 'custom' ? initial.practice.systemPrompt : skill.prompt);
     assert.equal(request.route, '/v1/answers/stream');
-    assert.equal(request.auth, 'Bearer personal-test-key');
-    assert.deepEqual(request.body, { question: 'Redis 的了解', contextId: 'skill-context', question_id: skill.id });
+    assert.equal(request.auth, 'Bearer ims_skill_test');
+    assert.equal(request.interview, 'skill-interview');
+    assert.deepEqual(request.body, { question: 'Redis 的了解', question_id: skill.id, settings: {
+      systemPrompt: skill.id === 'custom' ? initial.practice.systemPrompt : skill.prompt, styleName: skill.name,
+    } });
   }
-  assert.equal(new Set(submitted.filter(request => request.route === '/v1/answer-context').map(request => request.body.systemPrompt)).size, 5);
+  assert.equal(new Set(submitted.map(request => request.body.settings.systemPrompt)).size, 5);
   assert.equal(events.filter(event => event.type === 'done').length, 5);
   await assert.rejects(handlers.get('skills:save')(event, { answerSkill: 'invalid', systemPrompt: '' }), /有效的回答风格/);
-  assert.equal((await core.loadConfig(file)).practice.answerSkill, 'custom');
+  const preferences = JSON.parse(await fs.readFile(path.join(root, 'local-data', 'account-preferences.json'), 'utf8'));
+  assert.equal(Object.values(preferences)[0].practice.answerSkill, 'custom');
 });

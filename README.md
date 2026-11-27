@@ -25,7 +25,13 @@ npm.cmd start
 
 前两条命令完成依赖和 Electron 运行环境安装后，也可以双击 `启动InterviewMate.cmd` 启动。
 
+## Windows 安装包
+
+运行 `npm.cmd run dist:win` 可在 `dist/` 生成 Windows x64 安装包。安装版将账号偏好和面试记录写入用户数据目录，供后续版本继续使用。校内接入和签名更新配置见 [客户端与服务端通信说明](docs/client-server-communication.md#windows-发布配置)。
+
 ## 接入 服务端
+
+校内账号版的 HTTPS 接入和验收状态见 [客户端与服务端通信说明](docs/client-server-communication.md)。下方是使用 `18085` 和个人访问密钥的早期内网接入记录。
 
 1. 连接能访问 `127.0.0.1:18085` 的内网或 VPN。
 2. 打开“接口与设置”。服务根地址已预填 `http://127.0.0.1:18085/v1`，转写模型已预填 `Qwen/Qwen3-ASR-1.7B`。

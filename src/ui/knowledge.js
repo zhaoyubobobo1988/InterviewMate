@@ -85,16 +85,34 @@
     $('kb-document-dialog').showModal();
   }
   async function refreshServerDocuments() {
+    const toggle = $('kb-server-enabled');
     try {
       const result = await window.workbench.listServerKnowledge();
-      $('kb-server-enabled').checked = result.enabled;
+      toggle.checked = result.enabled;
+      const ready = result.documents.length && result.documents.every(item => item.index_status === 'ready');
+      toggle.disabled = !ready && !result.enabled;
       const labels = { queued: '排队中', processing: '索引处理中', ready: '可检索', failed: '处理失败，可重新上传' };
       $('kb-server-documents').replaceChildren(...result.documents.map(document => {
         const previous = document.active_revision_id && document.index_status !== 'ready' ? '，上一版本可检索' : '';
-        return element('li', '', `${document.filename} · ${labels[document.index_status]}${previous}`);
+        const row = element('li', '', `${document.filename} · ${labels[document.index_status] || document.index_status}${previous}`);
+        if (document.index_status === 'failed') {
+          const retry = element('button', 'button quiet', '重新上传处理');
+          retry.type = 'button';
+          retry.onclick = async () => {
+            retry.disabled = true;
+            try {
+              if (await window.workbench.uploadServerKnowledge(document.kind, document.document_id)) await refreshServerDocuments();
+            } catch (error) { $('kb-server-status').textContent = error.message; }
+            finally { retry.disabled = false; }
+          };
+          row.append(retry);
+        }
+        return row;
       }));
-      $('kb-server-status').textContent = result.documents.length ? '' : '尚未上传资料';
+      const readyCount = result.documents.filter(item => item.index_status === 'ready').length;
+      $('kb-server-status').textContent = result.documents.length ? `已上传 ${result.documents.length} 份，${readyCount} 份就绪` : '尚未上传资料';
     } catch (error) {
+      toggle.disabled = !toggle.checked;
       $('kb-server-documents').replaceChildren();
       $('kb-server-status').textContent = error.message;
     }

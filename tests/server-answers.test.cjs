@@ -19,6 +19,35 @@ async function server(t, handler) {
 }
 async function body(req) { const chunks = []; for await (const part of req) chunks.push(part); return Buffer.concat(chunks); }
 
+test('校内回答随题发送风格和提示词，直接取得 SSE', async t => {
+  const requests = [];
+  const provider = {
+    ...await server(t, async (req, res) => {
+      requests.push({
+        route: req.url, session: req.headers['x-interview-session-id'],
+        authorization: req.headers.authorization, payload: JSON.parse(await body(req)),
+      });
+      res.setHeader('Content-Type', 'text/event-stream');
+      res.end(sse({ type: 'done', question_id: 'campus-question' }));
+    }),
+    apiKey: 'ims_test-session',
+    interviewId: 'test-interview',
+  };
+  const events = [];
+  await new ServerAnswers().answer(
+    provider, payload, 'MySQL 用什么索引？', event => events.push(event),
+    new AbortController().signal, { question_id: 'campus-question', request_id: 'asr-request' },
+  );
+  assert.deepEqual(requests, [{
+    route: '/v1/answers/stream', session: 'test-interview', authorization: 'Bearer ims_test-session',
+    payload: {
+      question: 'MySQL 用什么索引？', question_id: 'campus-question', request_id: 'asr-request',
+      settings: { systemPrompt: payload.systemPrompt, styleName: payload.styleName },
+    },
+  }]);
+  assert.equal(events.at(-1).type, 'done');
+});
+
 test('服务端知识库仅在用户开启时随回答请求发送', async t => {
   const received = [];
   const provider = await server(t, async (req, res) => {
@@ -36,8 +65,11 @@ test('服务端知识库仅在用户开启时随回答请求发送', async t => 
   const signal = new AbortController().signal;
   await answers.answer(provider, payload, '普通题', () => {}, signal, { question_id: 'plain' });
   await answers.answer(provider, payload, '检索题', () => {}, signal, { question_id: 'rag' }, true);
+  await answers.answer({ ...provider, interviewId: 'campus' }, payload, '校内检索题', () => {}, signal, { question_id: 'campus-rag' }, true);
   assert.equal(received[0].knowledge_mode, undefined);
   assert.equal(received[1].knowledge_mode, 'server');
+  assert.equal(received[2].knowledge_mode, 'server');
+  assert.equal(received[2].contextId, 'ctx');
 });
 
 test('旧服务端配置保存为单一连接，并保留同一地址的个人密钥', async t => {
@@ -215,6 +247,18 @@ test('主进程分别提交转写和回答，按题停止一条回答', { timeou
   const streamsOpened = new Promise(resolve => { notifyStreams = resolve; });
   const provider = await server(t, async (req, res) => {
     const requestBody = await body(req);
+    const fixture = {
+      '/v1/account/login': { token: 'ims_answers_test' },
+      '/v1/account/balance': { gift_seconds: 600, paid_seconds: 0 },
+      '/v1/interviews/start': { interview_session_id: 'answer-interview', last_heartbeat_seq: 0 },
+      '/v1/interviews/answer-interview/end': { interview_session_id: 'answer-interview', ended_at: '2026-11-27T00:01:00Z', charged_seconds: 60 },
+    }[req.url];
+    if (fixture) {
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify(fixture));
+      return;
+    }
+    if (req.url === '/v1/account/logout') { res.writeHead(204).end(); return; }
     if (req.url.endsWith('answer-context')) {
       contextCount++;
       res.setHeader('Content-Type', 'application/json');
@@ -242,24 +286,32 @@ test('主进程分别提交转写和回答，按题停止一条回答', { timeou
   });
   const config = { ...core.DEFAULT_CONFIG, asr: provider };
   await core.saveConfig(path.join(root, 'local-data/config.local.json'), config);
-  const handlers = new Map(), events = []; let ready, window, cancelled;
+  const handlers = new Map(), events = []; let ready, window, cancelled, reloads = 0;
   const stopped = new Promise(resolve => { cancelled = resolve; });
   class Window {
-    constructor() { window = this; this.webContents = { setWindowOpenHandler() {}, on() {}, send(_channel, event) { events.push(event); if (event.type === 'cancelled') cancelled(); } }; }
-    once() {} on() {} isDestroyed() { return false; } async loadURL() {}
+    constructor() { window = this; this.webContents = { setWindowOpenHandler() {}, on() {}, reload() { reloads++; }, send(_channel, event) { events.push(event); if (event.type === 'cancelled') cancelled(); } }; }
+    once() {} on() {} isDestroyed() { return false; } isContentProtected() { return false; }
+    getOpacity() { return 1; }
+    async loadURL() {}
   }
   const electron = {
     app: { setName() {}, setPath() {}, on() {}, quit() {}, getVersion: () => 'test', whenReady: () => ({ then(action) { ready = Promise.resolve().then(action); return ready; } }) },
     BrowserWindow: Window, ipcMain: { handle: (name, callback) => handlers.set(name, callback) }, protocol: { registerSchemesAsPrivileged() {}, handle() {} },
     session: { defaultSession: { setPermissionCheckHandler() {}, setPermissionRequestHandler() {}, setDisplayMediaRequestHandler() {} } }, Menu: { setApplicationMenu() {} },
+    safeStorage: { async encryptStringAsync() { return Buffer.from('encrypted test session'); } },
     dialog: { showErrorBox(_title, message) { throw new Error(message); } },
   };
   vm.runInNewContext(await fs.readFile(path.join(__dirname, '../src/main.cjs'), 'utf8'), {
     require: name => name === 'electron' ? electron : name.startsWith('./') ? require(`../src/${name.slice(2)}`) : require(name),
-    __dirname: path.join(root, 'src'), URL, Response, AbortController, ArrayBuffer, Buffer, console: { log() {}, error() {} },
+    __dirname: path.join(root, 'src'), URL, Response, fetch, AbortController, ArrayBuffer, Buffer, structuredClone, console: { log() {}, error() {} },
   });
   await ready;
   const event = { sender: window.webContents, senderFrame: { url: 'workbench://app/index.html' } };
+  await assert.rejects(handlers.get('knowledge:get')(event), /请先登录校内账号/);
+  await assert.rejects(handlers.get('audio:transcribe')(event, { pcm: new ArrayBuffer(3200) }), /请先登录校内账号/);
+  const login = await handlers.get('business:login')(event, { username: 'student', password: 'test-password' });
+  assert.equal(login.business.username, 'student');
+  await handlers.get('business:start')(event);
   await assert.rejects(handlers.get('audio:transcribe')(event, { pcm: new ArrayBuffer(core.MAX_AUDIO_BYTES + 2) }), /5 分钟/);
   await assert.rejects(handlers.get('audio:transcribe')(event, { pcm: new ArrayBuffer(3) }), /Int16 PCM/);
   for (const id of ['one', 'two']) {
@@ -269,7 +321,7 @@ test('主进程分别提交转写和回答，按题停止一条回答', { timeou
     await handlers.get('answer:start')(event, { question: result.text, id, requestId: result.requestId });
   }
   await streamsOpened;
-  assert.equal(audioCount, 2); assert.equal(contextCount, 1);
+  assert.equal(audioCount, 2); assert.equal(contextCount, 0);
   await handlers.get('answer:stop')(event, 'one');
   await stopped;
   assert.deepEqual(events.filter(item => item.type === 'cancelled').map(item => item.id), ['one']);
@@ -277,10 +329,11 @@ test('主进程分别提交转写和回答，按题停止一条回答', { timeou
   active.get('two').end(sse({ type: 'done', question_id: 'two' }));
   const sameServer = { ...config, asr: { ...provider, apiKey: '' } };
   assert.equal((await handlers.get('config:save')(event, sameServer)).asr.hasKey, true);
-  const changedServer = { ...config, asr: { ...provider, baseUrl: 'http://other.local/v1', apiKey: '' } };
-  const updated = await handlers.get('config:save')(event, changedServer);
-  assert.equal(updated.asr.hasKey, false);
-  assert.equal(updated.asr.ready, false);
-  await assert.rejects(handlers.get('answer:start')(event, { question: '问题' }), /个人访问密钥/);
-  await assert.rejects(handlers.get('audio:transcribe')(event, { pcm: new ArrayBuffer(3200) }), /个人访问密钥/);
+  await handlers.get('business:end')(event);
+  await handlers.get('business:logout')(event);
+  assert.equal(reloads, 1);
+  const changedAddress = 'https://other.local/v1';
+  assert.equal(await handlers.get('connection:save')(event, changedAddress), changedAddress);
+  assert.equal((await core.loadConfig(path.join(root, 'local-data/config.local.json'))).asr.apiKey, '');
+  await assert.rejects(handlers.get('answer:start')(event, { question: '问题' }), /请先登录校内账号/);
 });

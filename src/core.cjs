@@ -113,7 +113,7 @@ function headers(provider) {
   return result;
 }
 
-async function transcribeResult(provider, pcm, signal, questionId) {
+async function transcribeResult(provider, pcm, signal, questionId, fetchService = fetch) {
   if (!provider.baseUrl || !provider.model) throw new Error('语音识别接口尚未配置；本地采音仍可使用');
   const body = new FormData();
   body.append('model', provider.model);
@@ -121,7 +121,7 @@ async function transcribeResult(provider, pcm, signal, questionId) {
   body.append('response_format', 'json');
   if (questionId) body.append('question_id', questionId);
   if (provider.hotwords) body.append('prompt', `The following words may appear in the audio: ${provider.hotwords.split('\n').join(', ')}`);
-  const response = await fetch(`${provider.baseUrl}/audio/transcriptions`, { method: 'POST', headers: headers(provider), body, signal });
+  const response = await fetchService(`${provider.baseUrl}/audio/transcriptions`, { method: 'POST', headers: headers(provider), body, signal });
   if (!response.ok) {
     let message;
     if (response.headers.get('content-type')?.includes('application/json')) {

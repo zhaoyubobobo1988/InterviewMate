@@ -8,23 +8,25 @@ const { randomUUID } = require('node:crypto');
 
 async function workspace(workbench = {}) {
   const elements = new Map();
-  function element() {
+  function element(tagName = '') {
     return {
-      attributes: {}, style: {}, children: [], checked: false,
+      tagName, attributes: {}, style: {}, children: [], checked: false,
+      focus() {},
       setAttribute(name, value) { this.attributes[name] = value; },
       classList: { add() {}, remove() {}, toggle() {} },
       append(...children) { this.children.push(...children); },
+      replaceChildren(...children) { this.children = children; },
       prepend(child) { this.children.unshift(child); },
       remove() {},
     };
   }
   const context = {
-    window: { workbench: { onAnswer() {}, onBusinessState() {}, getConfig: () => new Promise(() => {}), ...workbench } },
+    window: { workbench: { onAnswer() {}, onBusinessState() {}, getCampusConnection: () => new Promise(() => {}), ...workbench } },
     document: {
       getElementById(id) { if (!elements.has(id)) elements.set(id, element()); return elements.get(id); },
       querySelectorAll: () => [], createElement: element,
     },
-    Int16Array, Math, performance, clearTimeout, crypto: { randomUUID },
+    Int16Array, Math, performance, clearTimeout, setTimeout: (...args) => setTimeout(...args).unref(), crypto: { randomUUID },
   };
   vm.createContext(context);
   vm.runInContext(await fs.readFile(path.join(__dirname, '../src/ui/audio.js'), 'utf8'), context);
@@ -34,9 +36,26 @@ async function workspace(workbench = {}) {
   return { context, elements };
 }
 
+test('已配置个人密钥时仍须先验证校内账号，验证前隐藏侧栏和内部页面', async () => {
+  let configReads = 0;
+  const { context, elements } = await workspace({
+    async restoreAccount() { return { business: {} }; },
+    async getConfig() { configReads++; },
+  });
+  vm.runInContext('config = { asr: { ready: true } }', context);
+  await vm.runInContext('restoreCampusAccess()', context);
+  assert.equal(elements.get('campus-access').hidden, false);
+  assert.equal(elements.get('campus-form').hidden, false);
+  assert.equal(elements.get('sidebar').hidden, true);
+  assert.equal(elements.get('workbench-main').hidden, true);
+  assert.equal(vm.runInContext("showView('interview-history')", context), false);
+  assert.equal(elements.get('workbench-main').hidden, true);
+  assert.equal(configReads, 0);
+});
+
 test('工作台按钮独立于自动提问：预先开启、采音中提交、继续自动分段和停止后复位', async () => {
-  const { context, elements } = await workspace();
-  vm.runInContext('config = {practice: {threshold: 0.015, silenceMs: 500}, asr: {ready: false}}', context);
+  const { context, elements } = await workspace({ async transcribe() { return { text: '', elapsedMs: 1 }; } });
+  vm.runInContext("config = {practice: {threshold: 0.015, silenceMs: 500}, asr: {ready: false}}; showBusiness({username:'student', interview:{}})", context);
   context.document.getElementById('source').value = 'microphone';
   elements.get('long-audio').onclick();
   assert.equal(elements.get('long-audio').attributes['aria-pressed'], 'true');
@@ -56,8 +75,69 @@ test('工作台按钮独立于自动提问：预先开启、采音中提交、�
   await elements.get('capture').onclick();
   assert.equal(elements.get('segment-count').textContent, 3);
   assert.equal(elements.get('long-audio').attributes['aria-pressed'], 'false');
-  assert.equal(elements.get('capture-label').textContent, '开始面试');
+  assert.equal(elements.get('capture-label').textContent, '开始录音');
   assert.equal(elements.get('segmentation-mode').textContent, '按停顿分句');
+});
+
+test('一键开场先检查两路音源，拒绝开场时关闭已打开的设备', async () => {
+  const setup = async fail => {
+    const opened = [], closed = [];
+    let starts = 0;
+    const { context, elements } = await workspace({
+      async startInterview() {
+        assert.deepEqual(opened, [['system', false], ['microphone', false]]);
+        starts++;
+        return { username: 'student', interview: { interview_session_id: 'session' } };
+      },
+    });
+    context.window.AudioCapture = class extends context.window.AudioCapture {
+      async start(source) {
+        this.source = source;
+        opened.push([source, this.recording]);
+        if (fail && source === 'microphone') throw new Error('设备不可用');
+      }
+      async stop() { closed.push(this.source); }
+    };
+    vm.runInContext("config = { practice: {}, asr: {} }; homeServices = { asr: true, answer: true }; showBusiness({ username: 'student', balance: { gift_seconds: 60, paid_seconds: 0 } });", context);
+    await elements.get('home-start').onclick();
+    assert.equal(starts, fail ? 0 : 1);
+    if (fail) {
+      assert.deepEqual(closed.sort(), ['microphone', 'system']);
+    } else {
+      assert.equal(vm.runInContext('captureInputs.every(input => input.recording)', context), true);
+      assert.equal(elements.get('workbench-main').hidden, false);
+      assert.equal(elements.get('workspace-overview').hidden, true);
+    }
+  };
+  await setup(true);
+  await setup(false);
+});
+
+test('回答向下追加，流式更新保留阅读位置，点击与滚动同步问题', async () => {
+  let answer;
+  const { context, elements } = await workspace({ onAnswer(callback) { answer = callback; } });
+  vm.runInContext("config = { practice: { answerSkill: 'test' } }; answerSkills = [{id:'test', name:'测试'}]; openAutomaticAnswer('one'); openAutomaticAnswer('two');", context);
+  const area = elements.get('answers');
+  const questions = elements.get('question-list').children;
+  assert.equal(questions[0].attributes['aria-current'], 'true');
+  area.scrollTop = 10;
+  answer({ id: 'one', type: 'delta', delta: '**重点**\n- 第一条\n- 第二条' });
+  assert.equal(area.scrollTop, 10);
+  assert.equal(area.children[0].children[2].children[0].children[1].tagName, 'strong');
+  assert.equal(area.children[0].children[2].children[1].tagName, 'ul');
+  assert.equal(area.children[0].children[2].children[1].children.length, 2);
+  area.getBoundingClientRect = () => ({ top: 25 });
+  area.children[0].getBoundingClientRect = () => ({ top: 20 });
+  area.children[1].getBoundingClientRect = () => ({ top: 115 - area.scrollTop });
+  area.scrollHeight = 200;
+  area.clientHeight = 70;
+  questions[1].onclick();
+  assert.equal(area.scrollTop, 90);
+  assert.equal(questions[1].attributes['aria-current'], 'true');
+  area.scrollTop = 0;
+  area.onscroll();
+  assert.equal(questions[0].attributes['aria-current'], 'true');
+  assert.equal(questions[1].attributes['aria-current'], 'false');
 });
 
 test('断句后提交一次转写，显示文字后再请求回答', async () => {
@@ -75,14 +155,14 @@ test('断句后提交一次转写，显示文字后再请求回答', async () =>
       asked.push({ question, ...options });
     },
   });
-  vm.runInContext("config = {practice:{threshold:0.015, silenceMs:500, answerSkill:'test'}, asr:{ready:true}}; answerSkills = [{id:'test', name:'测试'}]", context);
+  vm.runInContext("config = {practice:{threshold:0.015, silenceMs:500, answerSkill:'test'}, asr:{ready:true}}; answerSkills = [{id:'test', name:'测试'}]; showBusiness({username:'student', interview:{}})", context);
   context.document.getElementById('auto-ask').checked = true;
   context.document.getElementById('source').value = 'system';
   await elements.get('capture').onclick();
   vm.runInContext('for (let i = 0; i < 3; i++) capture.segmenter.push(new Int16Array(1600), 0.1)', context);
   assert.equal(submitted.length, 0);
   vm.runInContext('for (let i = 0; i < 5; i++) capture.segmenter.push(new Int16Array(1600), 0)', context);
-  await vm.runInContext('transcriptionQueue', context);
+  await Promise.all(vm.runInContext('transcriptionQueues.values()', context));
   assert.equal(submitted.length, 1);
   const [{ bytes, id }] = submitted;
   assert.equal(bytes, 8 * 3200);
@@ -102,7 +182,7 @@ test('结束面试时停止采集，不把尚未提交的尾段送去转写', as
   await elements.get('capture').onclick();
   vm.runInContext('for (let i = 0; i < 3; i++) capture.segmenter.push(new Int16Array(1600), 0.1)', context);
   await elements.get('interview-end').onclick();
-  await vm.runInContext('transcriptionQueue', context);
+  await Promise.all(vm.runInContext('transcriptionQueues.values()', context));
   assert.equal(endings, 1);
   assert.equal(transcriptions, 0);
   assert.equal(elements.get('capture-state').textContent, '已停止');

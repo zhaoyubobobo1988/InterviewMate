@@ -1,6 +1,7 @@
 const fs = require('node:fs/promises');
 const { hostname } = require('node:os');
 const { randomBytes, randomUUID } = require('node:crypto');
+const path = require('node:path');
 
 const messages = {
   invalid_credentials: '用户名或密码错误',
@@ -13,7 +14,7 @@ const messages = {
   device_limit_reached: '设备已达绑定上限',
 };
 
-async function request(baseUrl, route, { method = 'GET', token, body } = {}) {
+async function request(fetchService, baseUrl, route, { method = 'GET', token, body } = {}) {
   const url = new URL(baseUrl);
   if (url.protocol !== 'https:' && !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) {
     throw new Error('校内账号请使用 HTTPS 服务地址。隔离联调支持本机隧道。');
@@ -21,7 +22,7 @@ async function request(baseUrl, route, { method = 'GET', token, body } = {}) {
   const headers = {};
   if (token) headers.Authorization = 'Bearer ' + token;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  const response = await fetch(baseUrl + route, {
+  const response = await fetchService(baseUrl + route, {
     method, headers, body: body === undefined ? undefined : JSON.stringify(body),
     redirect: 'error', signal: AbortSignal.timeout(8000),
   });
@@ -50,16 +51,22 @@ async function deviceCredential(file) {
 }
 
 class BusinessSession {
-  constructor(deviceFile, onChange) {
+  constructor(deviceFile, onChange, safeStorage, fetchService = fetch) {
     this.deviceFile = deviceFile;
+    this.sessionFile = path.join(path.dirname(deviceFile), 'campus-session');
     this.onChange = onChange;
+    this.safeStorage = safeStorage;
+    this.fetchService = fetchService;
   }
+
+  get signedIn() { return Boolean(this.account); }
 
   state() {
     return {
       username: this.account?.username ?? null,
       balance: this.balance ?? null,
       interview: this.interview ?? null,
+      endPending: Boolean(this.endPending),
       settlement: this.settlement ?? null,
       notice: this.notice ?? '',
     };
@@ -67,31 +74,77 @@ class BusinessSession {
 
   publish() { this.onChange(this.state()); }
 
+  async restore(baseUrl) {
+    if (this.account) return this.state();
+    let encrypted;
+    try { encrypted = await fs.readFile(this.sessionFile); }
+    catch (error) { if (error.code === 'ENOENT') return this.state(); throw error; }
+
+    let account, shouldReEncrypt;
+    try {
+      const decrypted = await this.safeStorage.decryptStringAsync(encrypted);
+      account = JSON.parse(decrypted.result);
+      shouldReEncrypt = decrypted.shouldReEncrypt;
+      if (typeof account.baseUrl !== 'string' || typeof account.username !== 'string' ||
+          typeof account.token !== 'string' || !account.token.startsWith('ims_')) throw new Error('登录状态格式无效');
+    } catch (cause) {
+      throw Object.assign(new Error('本机保存的登录状态无法读取，请重新登录', { cause }), { code: 'saved_session_unreadable' });
+    }
+    if (account.baseUrl !== baseUrl) return this.state();
+    try { this.balance = await request(this.fetchService, baseUrl, '/account/balance', { token: account.token }); }
+    catch (error) {
+      if (error.code === 'invalid_session') await fs.rm(this.sessionFile, { force: true });
+      throw error;
+    }
+    this.account = account;
+    if (shouldReEncrypt) await this.rememberAccount();
+    this.publish();
+    return this.state();
+  }
+
   async register(baseUrl, credentials) {
-    const { username, password } = credentials;
-    await request(baseUrl, '/account/register', { method: 'POST', body: { username, password } });
-    return this.login(baseUrl, credentials);
+    const username = typeof credentials?.username === 'string' ? credentials.username.trim() : '';
+    const password = credentials?.password;
+    if (!username || [...username].length > 8) throw new Error('用户名请填写 1–8 个字');
+    if (typeof password !== 'string' || !password || [...password].length > 16) throw new Error('密码请填写 1–16 个字符');
+    await request(this.fetchService, baseUrl, '/account/register', { method: 'POST', body: { username, password } });
+    return this.login(baseUrl, { username, password });
   }
 
   async login(baseUrl, { username, password }) {
     if (this.account) throw new Error('请先退出当前账号');
-    const result = await request(baseUrl, '/account/login', {
+    const result = await request(this.fetchService, baseUrl, '/account/login', {
       method: 'POST',
       body: { username, password, device_credential: await deviceCredential(this.deviceFile), device_name: hostname().slice(0, 128) },
     });
     if (typeof result.token !== 'string' || !result.token.startsWith('ims_')) throw new Error('业务服务未返回有效登录令牌');
     this.account = { baseUrl, username: username.trim(), token: result.token };
+    await this.rememberAccount();
     this.publish();
     return this.refreshBalance();
   }
 
-  call(route, options = {}) {
+  async rememberAccount() {
+    const staged = `${this.sessionFile}.${randomUUID()}.tmp`;
+    try {
+      const encrypted = await this.safeStorage.encryptStringAsync(JSON.stringify(this.account));
+      await fs.writeFile(staged, encrypted, { mode: 0o600 });
+      await fs.rename(staged, this.sessionFile);
+    } catch {
+      this.notice = '无法保存登录状态，下次启动需要重新登录';
+    } finally {
+      await fs.rm(staged, { force: true });
+    }
+  }
+
+  async call(route, options = {}) {
     if (!this.account) throw new Error('请先登录校内账号');
     const account = this.account;
-    return request(account.baseUrl, route, { ...options, token: account.token }).catch(error => {
-      if (error.code === 'invalid_session' && this.account === account) this.clear();
+    try { return await request(this.fetchService, account.baseUrl, route, { ...options, token: account.token }); }
+    catch (error) {
+      if (error.code === 'invalid_session' && this.account === account) await this.clear();
       throw error;
-    });
+    }
   }
 
   async refreshBalance() {
@@ -104,17 +157,23 @@ class BusinessSession {
     return this.state();
   }
 
+  async ledger(offset) {
+    if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('无效的额度记录页码');
+    return this.call('/account/ledger?offset=' + offset);
+  }
+
   async logout() {
     if (this.interview) throw new Error('请先结束本场面试');
     await this.call('/account/logout', { method: 'POST' });
-    this.clear();
+    await this.clear();
     return this.state();
   }
 
-  clear() {
+  async clear() {
     clearTimeout(this.timer);
-    this.account = this.balance = this.interview = this.settlement = this.startId = this.notice = undefined;
-    this.publish();
+    this.account = this.balance = this.interview = this.settlement = this.startId = this.notice = this.endPending = undefined;
+    try { await fs.rm(this.sessionFile, { force: true }); }
+    finally { this.publish(); }
   }
 
   assertSameEndpoint(baseUrl) {
@@ -125,6 +184,7 @@ class BusinessSession {
     if (!this.account) return service;
     this.assertSameEndpoint(service.baseUrl);
     if (requireInterview && !this.interview) throw new Error('请先开始面试');
+    if (requireInterview && this.endPending) throw new Error('正在确认本场结算');
     return { ...service, apiKey: this.account.token, interviewId: this.interview?.interview_session_id };
   }
 
@@ -152,12 +212,16 @@ class BusinessSession {
   async heartbeat() {
     const interview = this.interview;
     if (!interview) return;
+    if (this.endPending) {
+      try { await this.end(); } catch { /* end 已更新重连状态并安排下次确认。 */ }
+      return;
+    }
     const id = interview.interview_session_id;
     try {
       const view = await this.call('/interviews/' + id + '/heartbeat', {
         method: 'POST', body: { sequence: interview.last_heartbeat_seq + 1 },
       });
-      if (this.interview?.interview_session_id !== id) return;
+      if (this.interview?.interview_session_id !== id || this.endPending) return;
       if (view.ended_at) await this.settle(view);
       else {
         this.interview = view;
@@ -165,23 +229,37 @@ class BusinessSession {
         this.publish();
       }
     } catch (error) {
-      if (this.interview?.interview_session_id !== id) return;
+      if (this.interview?.interview_session_id !== id || this.endPending) return;
       this.notice = '暂时无法确认在线，正在重连';
       this.publish();
     } finally {
-      if (this.interview?.interview_session_id === id) this.scheduleHeartbeat();
+      if (this.interview?.interview_session_id === id && !this.endPending) this.scheduleHeartbeat();
     }
   }
 
   async end() {
     if (!this.interview) return this.state();
+    if (this.ending) return this.state();
     const id = this.interview.interview_session_id;
-    return this.settle(await this.call('/interviews/' + id + '/end', { method: 'POST' }));
+    clearTimeout(this.timer);
+    this.ending = this.endPending = true;
+    this.notice = '正在确认结算';
+    this.publish();
+    try {
+      return await this.settle(await this.call('/interviews/' + id + '/end', { method: 'POST' }));
+    } catch (error) {
+      if (this.interview?.interview_session_id === id) {
+        this.notice = '结算待确认，正在重连';
+        this.publish();
+        this.scheduleHeartbeat();
+      }
+      throw error;
+    } finally { this.ending = false; }
   }
 
   async settle(view) {
     clearTimeout(this.timer);
-    this.interview = this.notice = undefined;
+    this.interview = this.notice = this.endPending = undefined;
     this.settlement = view;
     this.balance = undefined;
     this.publish();

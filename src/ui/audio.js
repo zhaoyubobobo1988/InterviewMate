@@ -27,6 +27,7 @@ class AudioCapture {
   constructor(options, onFrame, onSegment, onEnd) {
     this.options = options; this.onFrame = onFrame; this.onSegment = onSegment; this.onEnd = onEnd;
     this.segmenter = new SpeechSegmenter(options, onSegment);
+    this.recording = true;
   }
   async prepare() {
     this.context = new AudioContext({ sampleRate: 16000 });
@@ -35,7 +36,7 @@ class AudioCapture {
     this.worklet = new AudioWorkletNode(this.context, 'pcm-16k');
     this.worklet.port.onmessage = ({ data }) => {
       if (this.stopping) return;
-      this.segmenter.push(new Int16Array(data.pcm), data.rms);
+      if (this.recording) this.segmenter.push(new Int16Array(data.pcm), data.rms);
       this.onFrame(data.rms, data.pcm.byteLength);
       if (this.segmenter.longAudioMode && this.segmenter.frames.length >= 3000) this.onEnd('long-audio-limit');
     };
@@ -43,11 +44,17 @@ class AudioCapture {
     this.worklet.connect(mute).connect(this.context.destination);
     await this.context.resume();
   }
-  async start(source) {
+  async start(source, deviceId) {
     try {
       this.stream = source === 'system'
         ? await navigator.mediaDevices.getDisplayMedia({ audio: true, video: true })
-        : await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, sampleRate: 16000, echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
+        : await navigator.mediaDevices.getUserMedia({
+          audio: {
+            channelCount: 1, sampleRate: 16000, echoCancellation: true, noiseSuppression: true, autoGainControl: true,
+            ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+          },
+          video: false,
+        });
       if (!this.stream.getAudioTracks().length) throw new Error('未取得音频轨道，请检查音源或系统权限');
       await this.prepare();
       this.context.createMediaStreamSource(new MediaStream(this.stream.getAudioTracks())).connect(this.worklet);
