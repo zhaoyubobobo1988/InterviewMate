@@ -69,13 +69,22 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .nav:hover { background: #e7e3d9; }
 .sidebar-footer { margin-top: auto; padding-top: 14px; }
 .sidebar-account {
-  anchor-name: --quota-shortcut;
-  display: grid; grid-template-columns: 27px minmax(0, 1fr) 43px; align-items: center; gap: 8px;
+  anchor-name: --sidebar-account;
+  display: grid; grid-template-columns: minmax(0, 1fr) 43px; align-items: center; gap: 8px;
   width: 100%; padding: 8px; text-align: left; color: #473a2c;
   border: 1px solid #b39b7c66; border-radius: 10px; background: var(--surface);
 }
 .sidebar-footer:has(.quota-popover:popover-open) .sidebar-account {
   border-color: #aa8d6c; background: #faf2e5;
+}
+.sidebar-account-trigger {
+  display: grid; grid-template-columns: 27px minmax(0, 1fr) 7px; align-items: center; gap: 8px;
+  min-height: 43px; min-width: 0; padding: 0; border: 0; border-radius: 8px;
+  background: transparent; color: inherit; text-align: left;
+}
+.sidebar-account-trigger::after {
+  content: ""; width: 5px; height: 5px; justify-self: center;
+  border-right: 1px solid #826b51; border-bottom: 1px solid #826b51; transform: rotate(45deg);
 }
 .sidebar-avatar {
   display: grid; place-items: center; width: 27px; aspect-ratio: 1; overflow: hidden;
@@ -90,7 +99,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   border: 0; border-radius: 8px; background: transparent;
   interest-delay: .16s .28s;
 }
-.sidebar-quota-trigger:hover { background: #e8ddcb8c; }
+.sidebar-account-trigger:hover, .sidebar-quota-trigger:hover { background: #e8ddcb8c; }
 .sidebar-quota { position: relative; display: grid; place-items: center; width: 31px; aspect-ratio: 1; }
 .sidebar-quota::before {
   content: ""; position: absolute; inset: 0; border-radius: 50%;
@@ -100,7 +109,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .sidebar-quota::after { content: ""; width: 6px; aspect-ratio: 1; border-radius: 50%; background: #bc967b; }
 .sidebar-quota[data-status="unknown"]::before { background: transparent; mask: none; border: 2px dashed #c9c2b6; }
 .quota-popover {
-  position: fixed; position-anchor: --quota-shortcut; inset: auto;
+  position: fixed; position-anchor: --sidebar-account; inset: auto;
   left: calc(anchor(right) + 18px); bottom: anchor(bottom); margin: 0;
   width: 270px; padding: 14px 16px 8px;
   border: 1px solid #c7b393; border-radius: 13px;
@@ -114,7 +123,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .quota-popover-breakdown > div { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; }
 .quota-popover-breakdown dt { color: #6f604b; }
 .quota-popover-breakdown dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
-.quota-popover-details { width: 100%; min-height: 34px; padding: 6px 8px; justify-content: space-between; }
+.quota-popover-actions { display: flex; justify-content: space-between; gap: 8px; }
+.quota-popover-actions .button { min-height: 34px; padding: 6px 8px; }
 .quota-popover-details > span { font-size: 17px; line-height: 1; color: var(--accent); }
 .sidebar-bottom { padding: 13px 4px 0; font-size: 10px; color: #837d71; }
 .sidebar-bottom #version { float: right; color: #928d81; }
@@ -127,6 +137,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .sidebar-collapsed .nav { justify-content: center; padding-inline: 0; }
 .sidebar-collapsed .sidebar-account { grid-template-columns: 1fr; justify-items: center; padding: 4px 0; }
 .sidebar-collapsed .sidebar-account { background: transparent; border-color: transparent; }
+.sidebar-collapsed .sidebar-account-trigger { width: 43px; grid-template-columns: 1fr; justify-items: center; }
+.sidebar-collapsed .sidebar-account-trigger::after { display: none; }
 .sidebar-collapsed .sidebar-quota-trigger { grid-row: 1; }
 main {
   --main-padding-top: max(32px, var(--window-content-top));

@@ -26,7 +26,7 @@
     </figure>
     <section class="campus-access-card settings-section">
       <div class="brand"><span class="brand-mark" aria-hidden="true">✳</span><strong>InterviewMate</strong></div>
-      <h1 id="campus-access-title">登录校内账号</h1>
+      <h1 id="campus-access-title" class="sr-only">登录</h1>
       <div id="campus-restore" class="campus-restore">
         <p id="campus-restore-status" role="status">正在检查登录状态…</p>
         <button id="campus-restore-retry" class="button secondary" type="button" hidden>重试</button>
@@ -72,11 +72,14 @@
     </nav>
     <div class="sidebar-footer">
       <div id="sidebar-account" class="sidebar-account" hidden>
-        <span id="sidebar-avatar" class="sidebar-avatar" aria-hidden="true"></span>
-        <span class="sidebar-identity">
-          <strong id="sidebar-username"></strong>
-          <span>可用时长</span>
-        </span>
+        <button id="sidebar-account-trigger" class="sidebar-account-trigger" type="button"
+          popovertarget="sidebar-quota-popover" popovertargetaction="show" aria-label="账号菜单" title="账号菜单">
+          <span id="sidebar-avatar" class="sidebar-avatar" aria-hidden="true"></span>
+          <span class="sidebar-identity">
+            <strong id="sidebar-username"></strong>
+            <span>可用时长</span>
+          </span>
+        </button>
         <button id="sidebar-quota-trigger" class="sidebar-quota-trigger" type="button"
           interestfor="sidebar-quota-popover" popovertarget="sidebar-quota-popover" popovertargetaction="show">
           <span id="sidebar-quota" class="sidebar-quota" aria-hidden="true"></span>
@@ -92,9 +95,12 @@
           <div><dt>赠送时长</dt><dd id="quota-popover-gift">—</dd></div>
           <div><dt>付费时长</dt><dd id="quota-popover-paid">—</dd></div>
         </dl>
-        <button id="quota-popover-details" class="button quiet quota-popover-details" data-view="entitlements" type="button">
-          查看额度明细 <span aria-hidden="true">›</span>
-        </button>
+        <footer class="quota-popover-actions">
+          <button id="quota-popover-details" class="button quiet quota-popover-details" data-view="entitlements" type="button">
+            查看额度明细 <span aria-hidden="true">›</span>
+          </button>
+          <button id="sidebar-logout" class="button quiet" type="button">退出登录</button>
+        </footer>
       </section>
       <div class="sidebar-bottom"><span class="local-dot"></span> 本地运行 <span id="version">v0.1.0</span></div>
     </div>

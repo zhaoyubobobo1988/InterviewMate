@@ -217,7 +217,7 @@ function showBusiness(value) {
   $('campus-fields').disabled = businessBusy;
   $('interview-end').disabled = businessBusy;
   $('interview-end').textContent = endPending ? '确认结算' : '结束面试';
-  $('campus-logout').disabled = businessBusy || Boolean(interview);
+  $('campus-logout').disabled = $('sidebar-logout').disabled = businessBusy || Boolean(interview);
   $('campus-user').textContent = username || '';
   $('campus-balance').textContent = balance
     ? '赠送 ' + durationText(balance.gift_seconds) + ' · 付费 ' + durationText(balance.paid_seconds)
@@ -262,7 +262,9 @@ function revealCampusPassword(visible) {
 }
 function setCampusRegistration(enabled) {
   registering = enabled;
-  $('campus-access-title').textContent = enabled ? '注册校内账号' : '登录校内账号';
+  const title = $('campus-access-title');
+  title.textContent = enabled ? '注册校内账号' : '登录';
+  title.classList.toggle('sr-only', !enabled);
   $('campus-password-label').textContent = enabled ? '设置密码' : '密码';
   $('campus-password').autocomplete = enabled ? 'new-password' : 'current-password';
   $('campus-username-hint').hidden = $('campus-password-hint').hidden = !enabled;
@@ -784,7 +786,10 @@ $('campus-username').oninput = () => showCampusError();
 $('campus-password').oninput = () => showCampusError();
 $('campus-confirm').oninput = () => showCampusError();
 $('campus-restore-retry').onclick = restoreCampusAccess;
-$('campus-logout').onclick = () => businessAction(() => window.workbench.logoutAccount());
+$('campus-logout').onclick = $('sidebar-logout').onclick = () => {
+  $('sidebar-quota-popover').hidePopover();
+  return businessAction(() => window.workbench.logoutAccount());
+};
 $('ledger-more').onclick = () => loadLedger(true);
 $('test-microphone').onclick = () => testAudioSource('microphone');
 $('test-system').onclick = () => testAudioSource('system');

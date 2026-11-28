@@ -22,7 +22,8 @@ async function runInterview() {
   const sidebarOverview = quotaPopover.matches(':popover-open') && !document.getElementById('workspace').hidden
     && document.getElementById('quota-popover-total').textContent === '5 分 0 秒'
     && document.getElementById('quota-popover-gift').textContent === '5 分 0 秒'
-    && document.getElementById('quota-popover-paid').textContent === '0 秒';
+    && document.getElementById('quota-popover-paid').textContent === '0 秒'
+    && quotaPopover.contains(document.getElementById('sidebar-logout'));
   document.getElementById('quota-popover-details').click();
   const sidebarLedger = !document.getElementById('entitlements').hidden && !quotaPopover.matches(':popover-open');
   await document.querySelector('[data-view="skills"]').onclick();
@@ -50,6 +51,7 @@ async function runInterview() {
   await startButton.onclick();
   const captureStarted = !startButton.disabled && startLabel.textContent === '停止采音';
   const started = (await api.getConfig()).business;
+  const sidebarLogoutDisabled = document.getElementById('sidebar-logout').disabled;
   const id = 'https-demo-question';
   const pcm = new Int16Array(16000).buffer;
   const transcription = await api.transcribe(pcm, { id });
@@ -76,7 +78,7 @@ async function runInterview() {
   const history = entries[0];
   const wav = await api.getInterviewAudio(history.id, id);
   return { locked, baseUrl, demoLabeled, managedConnection, savedPreferences, login, sidebarReady, sidebarOverview,
-    sidebarLedger, workspaceReady, hasHome, hasOldKey, ready, captureStarted, started, transcription, deltas, result, captureReset,
+    sidebarLedger, workspaceReady, hasHome, hasOldKey, ready, captureStarted, started, sidebarLogoutDisabled, transcription, deltas, result, captureReset,
     settledOverview, ledger, history, wavSize: wav.byteLength };
 }
 
@@ -101,6 +103,7 @@ app.once('browser-window-created', (_event, window) => {
       assert.deepEqual(result.ready, { asr: true, answer: true });
       assert.equal(result.captureStarted, true);
       assert(result.started.interview?.interview_session_id);
+      assert.equal(result.sidebarLogoutDisabled, true);
       assert.match(result.transcription.text, /项目/);
       assert.equal(result.deltas.length, 2);
       assert.equal(result.result.settlement.charged_seconds, 2);
@@ -112,9 +115,22 @@ app.once('browser-window-created', (_event, window) => {
       assert.match(result.history.questions[0].answer, /项目目标/);
       assert(result.wavSize > 44);
 
+      const accountMenuOpened = await window.webContents.executeJavaScript(`
+        document.getElementById('sidebar-toggle').click();
+        document.getElementById('sidebar-account-trigger').click();
+        document.getElementById('sidebar-quota-popover').matches(':popover-open')
+          && document.getElementById('quota-popover-total').textContent === '4 分 58 秒'
+          && !document.getElementById('sidebar-logout').disabled
+      `);
+      assert.equal(accountMenuOpened, true);
       const reloaded = once(window.webContents, 'did-finish-load');
-      await window.webContents.executeJavaScript('void window.workbench.logoutAccount()');
+      await window.webContents.executeJavaScript("document.getElementById('sidebar-logout').click()");
       await reloaded;
+      const loggedOut = await window.webContents.executeJavaScript(`
+        restoreCampusAccess().then(() => document.getElementById('sidebar').hidden
+          && !document.getElementById('campus-form').hidden)
+      `);
+      assert.equal(loggedOut, true);
       const registered = await window.webContents.executeJavaScript(
         'window.workbench.registerAccount({ username: "联调新号", password: "demo-pass" })');
       assert.equal(registered.error, undefined);
@@ -134,7 +150,7 @@ app.once('browser-window-created', (_event, window) => {
       assert.equal(zeroBalance.startDisabled, true);
       assert.match(zeroBalance.notice, /没有可用时长/);
       assert.equal(zeroBalance.sidebarTime, '0 秒');
-      console.log('PASS: 本机 HTTPS 登录、额度小窗与明细、偏好保存、一键开场、转写、回答及结算。');
+      console.log('PASS: 本机 HTTPS 登录、额度与退出登录共用弹卡、偏好保存、一键开场、转写、回答及结算。');
       app.quit();
     } catch (error) {
       console.error(error);
