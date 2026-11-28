@@ -100,3 +100,36 @@ test('结束请求失败时保留待确认场次，恢复后确认同一笔结�
   assert.equal(state.balance.gift_seconds, 58);
   assert.equal(ends, 2);
 });
+
+test('结算已确认时保留回执，余额恢复后忽略结算前发出的旧查询', async () => {
+  const baseUrl = 'http://127.0.0.1:18186/v1';
+  const settlement = { interview_session_id: 'current', ended_at: 'done', charged_seconds: 2 };
+  const fresh = { gift_seconds: 58, paid_seconds: 0 };
+  let releaseOld, balanceReads = 0;
+  const oldResponse = new Promise(resolve => { releaseOld = resolve; });
+  const session = new BusinessSession('device-test', () => {}, null, async url => {
+    if (url.endsWith('/end')) return Response.json(settlement);
+    assert.equal(url, baseUrl + '/account/balance');
+    balanceReads++;
+    if (balanceReads === 1) return oldResponse;
+    if (balanceReads === 2) return Response.json({}, { status: 503 });
+    return Response.json(fresh);
+  });
+  session.account = { baseUrl, username: 'student', token: 'ims_test' };
+  session.interview = { interview_session_id: 'current' };
+  session.balance = { gift_seconds: 60, paid_seconds: 0 };
+
+  const pending = session.refreshBalance();
+  const ended = await session.end();
+  assert.deepEqual(ended.settlement, settlement);
+  assert.equal(ended.interview, null);
+  assert.equal(ended.endPending, false);
+  assert.equal(ended.balance, null);
+  assert.equal(ended.balanceRefreshFailed, true);
+
+  const recovered = await session.refreshBalance();
+  assert.deepEqual(recovered.balance, fresh);
+  assert.equal(recovered.balanceRefreshFailed, false);
+  releaseOld(Response.json({ gift_seconds: 60, paid_seconds: 0 }));
+  assert.deepEqual((await pending).balance, fresh);
+});

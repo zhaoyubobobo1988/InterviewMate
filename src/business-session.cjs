@@ -57,6 +57,7 @@ class BusinessSession {
     this.onChange = onChange;
     this.safeStorage = safeStorage;
     this.fetchService = fetchService;
+    this.balanceRequest = 0;
   }
 
   get signedIn() { return Boolean(this.account); }
@@ -65,6 +66,7 @@ class BusinessSession {
     return {
       username: this.account?.username ?? null,
       balance: this.balance ?? null,
+      balanceRefreshFailed: Boolean(this.balanceRefreshFailed),
       interview: this.interview ?? null,
       endPending: Boolean(this.endPending),
       settlement: this.settlement ?? null,
@@ -149,11 +151,17 @@ class BusinessSession {
 
   async refreshBalance() {
     const account = this.account;
-    const balance = await this.call('/account/balance');
-    if (this.account === account) {
-      this.balance = balance;
+    const requestId = ++this.balanceRequest;
+    let balance, failure;
+    try { balance = await this.call('/account/balance'); }
+    catch (error) { failure = error; }
+    // 较早发出的查询即使最后返回，也不能覆盖结算后的余额。
+    if (this.account === account && requestId === this.balanceRequest) {
+      this.balanceRefreshFailed = Boolean(failure);
+      if (!failure) this.balance = balance;
       this.publish();
     }
+    if (failure) throw failure;
     return this.state();
   }
 
@@ -172,6 +180,7 @@ class BusinessSession {
   async clear() {
     clearTimeout(this.timer);
     this.account = this.balance = this.interview = this.settlement = this.startId = this.notice = this.endPending = undefined;
+    this.balanceRefreshFailed = false;
     try { await fs.rm(this.sessionFile, { force: true }); }
     finally { this.publish(); }
   }
@@ -262,8 +271,10 @@ class BusinessSession {
     this.interview = this.notice = this.endPending = undefined;
     this.settlement = view;
     this.balance = undefined;
+    this.balanceRefreshFailed = false;
     this.publish();
-    return this.refreshBalance();
+    try { return await this.refreshBalance(); }
+    catch { return this.state(); } // 扣时回执已确认，界面保留结算并提示余额刷新失败。
   }
 }
 

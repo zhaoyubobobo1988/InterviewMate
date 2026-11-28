@@ -8,6 +8,7 @@ const { randomUUID } = require('node:crypto');
 
 async function workspace(workbench = {}) {
   const elements = new Map();
+  const scheduledIntervals = [];
   function element(tagName = '') {
     return {
       tagName, attributes: {}, style: { setProperty(name, value) { this[name] = value; } }, children: [], checked: false,
@@ -29,13 +30,14 @@ async function workspace(workbench = {}) {
       querySelectorAll: () => [], createElement: element,
     },
     Int16Array, Math, performance, clearTimeout, setTimeout: (...args) => setTimeout(...args).unref(), crypto: { randomUUID },
+    setInterval: callback => scheduledIntervals.push(callback),
   };
   vm.createContext(context);
   vm.runInContext(await fs.readFile(path.join(__dirname, '../src/ui/audio.js'), 'utf8'), context);
   // 使用真实收集/停止逻辑，只替换测试环境没有的硬件音源。
   context.window.AudioCapture = class extends context.window.AudioCapture { async start() {} };
   vm.runInContext(await fs.readFile(path.join(__dirname, '../src/ui/renderer.js'), 'utf8'), context);
-  return { context, elements };
+  return { context, elements, scheduledIntervals };
 }
 
 test('已配置个人密钥时仍须先验证校内账号，验证前隐藏侧栏和内部页面', async () => {
@@ -63,13 +65,13 @@ test('工作台按钮独立于自动提问：预先开启、采音中提交、�
   assert.equal(elements.get('long-audio').attributes['aria-pressed'], 'true');
   assert.equal(context.document.getElementById('auto-ask').checked, false);
   await elements.get('capture').onclick();
-  assert.equal(elements.get('capture-label').textContent, '停止采音');
+  assert.equal(elements.get('capture-label').textContent, '暂停采音');
   vm.runInContext('for (let i = 0; i < 400; i++) capture.segmenter.push(new Int16Array(1600), i % 100 < 10 ? 0.1 : 0)', context);
   assert.equal(elements.has('segment-count'), false, '关闭自动提问也不影响长音频持续收集');
   elements.get('long-audio').onclick();
   assert.equal(elements.get('segment-count').textContent, 1);
   assert.equal(elements.get('long-audio').attributes['aria-pressed'], 'false');
-  assert.equal(elements.get('capture-label').textContent, '停止采音', '手动提交不停止后续采音');
+  assert.equal(elements.get('capture-label').textContent, '暂停采音', '手动提交不停止后续采音');
   vm.runInContext('for (let i = 0; i < 8; i++) capture.segmenter.push(new Int16Array(1600), i < 3 ? 0.1 : 0)', context);
   assert.equal(elements.get('segment-count').textContent, 2);
   elements.get('long-audio').onclick();
@@ -97,6 +99,39 @@ test('额度圆环按完整流水中的累计扣时显示剩余比例', async ()
   assert.equal(elements.get('sidebar-quota').style['--remaining-share'], '70%');
   assert.equal(elements.get('quota-popover-used').textContent, '30 秒');
   assert.equal(elements.get('quota-popover-total').textContent, '1 分 10 秒');
+});
+
+test('管理员赠送后同一登录自动刷新额度、流水和开场按钮', async () => {
+  const username = 'student';
+  let grant = 0, balanceReads = 0, onBusiness;
+  const { context, elements, scheduledIntervals } = await workspace({
+    onBusinessState(callback) { onBusiness = callback; },
+    async refreshBalance() {
+      balanceReads++;
+      onBusiness({ username, balance: { gift_seconds: grant, paid_seconds: 0 } });
+    },
+    async listLedger() {
+      return { entries: grant ? [{ entry_kind: 'gift', gift_delta_seconds: grant, paid_delta_seconds: 0, created_at: 0 }] : [] };
+    },
+  });
+  scheduledIntervals[0]();
+  assert.equal(balanceReads, 0);
+  vm.runInContext('workspaceServices = { asr: true, answer: true }', context);
+  onBusiness({ username, balance: { gift_seconds: 0, paid_seconds: 0 } });
+  assert.equal(elements.get('capture').disabled, true);
+  elements.get('entitlements').hidden = false;
+
+  grant = 120;
+  scheduledIntervals[0]();
+  await vm.runInContext('quotaRefresh', context);
+  assert.equal(elements.get('quota-popover-total').textContent, '2 分 0 秒');
+  assert.equal(elements.get('ledger-entries').children[0].children[1].textContent, '管理员赠送');
+  assert.equal(elements.get('capture').disabled, false);
+
+  grant = 180;
+  await elements.get('sidebar-quota-popover').ontoggle({ newState: 'open' });
+  assert.equal(elements.get('quota-popover-total').textContent, '3 分 0 秒');
+  assert.equal(balanceReads, 2);
 });
 
 test('一键开场先检查两路音源，拒绝开场时关闭已打开的设备', async () => {
@@ -128,7 +163,7 @@ test('一键开场先检查两路音源，拒绝开场时关闭已打开的设�
       assert.equal(elements.get('capture-label').textContent, '开始面试');
     } else {
       assert.equal(vm.runInContext('captureInputs.every(input => input.recording)', context), true);
-      assert.equal(elements.get('capture-label').textContent, '停止采音');
+      assert.equal(elements.get('capture-label').textContent, '暂停采音');
       assert.equal(elements.get('workbench-main').hidden, false);
       assert.equal(elements.get('workspace-overview').hidden, true);
     }

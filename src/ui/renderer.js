@@ -13,7 +13,8 @@ let pendingTranscriptions = 0, questionQueue = [], answering = false, currentAns
 let toastTimer;
 let business = {}, businessBusy = false;
 let registering = false;
-let workspaceCheck = 0, workspaceServices, balanceRefreshFailed = false;
+let workspaceCheck = 0, workspaceServices, quotaRefresh;
+const QUOTA_REFRESH_INTERVAL_MS = 15000;
 const LEDGER_PAGE_SIZE = 50;
 let ledgerRequest = 0, ledgerOffset = 0;
 let quotaUsageCheck = 0, quotaUsage = {};
@@ -106,7 +107,7 @@ function showSidebarAccount(username, balance, remaining) {
   $('sidebar-quota-trigger').setAttribute('aria-label', label);
 }
 function showWorkspaceStatus() {
-  const { username, balance, interview, notice, endPending } = business;
+  const { username, balance, balanceRefreshFailed, interview, notice, endPending } = business;
   const remaining = balance && !balanceRefreshFailed ? balance.gift_seconds + balance.paid_seconds : null;
   showSidebarAccount(username, balance, remaining);
   const unavailable = workspaceServices ? [
@@ -128,20 +129,25 @@ function showWorkspaceStatus() {
     if (!interview) $('source').value = 'dual';
   }
 }
+function refreshQuotaBalance() {
+  if (!business.username || businessBusy) return;
+  quotaRefresh ??= window.workbench.refreshBalance()
+    .catch(() => { /* 刷新失败通过业务状态显示。 */ })
+    .finally(() => { quotaRefresh = undefined; });
+  return quotaRefresh;
+}
 async function openWorkspace(refreshBalance = true) {
   const username = business.username;
   if (!showView('workspace')) return;
   const check = ++workspaceCheck;
   workspaceServices = undefined;
-  balanceRefreshFailed = false;
   showWorkspaceStatus();
-  const [services, balance] = await Promise.allSettled([
+  const [services] = await Promise.allSettled([
     window.workbench.getServiceStatus(),
-    refreshBalance && window.workbench.refreshBalance(),
+    refreshBalance && refreshQuotaBalance(),
   ]);
   if (check !== workspaceCheck || business.username !== username) return;
   workspaceServices = services.status === 'fulfilled' ? services.value : { asr: false, answer: false };
-  balanceRefreshFailed = balance.status === 'rejected';
   showWorkspaceStatus();
 }
 async function loadLedger(append = false) {
@@ -203,13 +209,16 @@ function showBusiness(value) {
   const hadInterview = previous.interview;
   const wasSignedIn = Boolean(previous.username);
   business = value || {};
-  const { username, balance, interview, settlement, endPending } = business;
+  const { username, balance, balanceRefreshFailed, interview, settlement, endPending } = business;
   const signedIn = Boolean(username);
   if (username !== previous.username || balance?.gift_seconds !== previous.balance?.gift_seconds
     || balance?.paid_seconds !== previous.balance?.paid_seconds) {
     quotaUsage = {};
     const check = ++quotaUsageCheck;
-    if (signedIn && balance) void refreshQuotaUsage(check);
+    if (signedIn && balance) {
+      void refreshQuotaUsage(check);
+      if ($('entitlements').hidden === false) void loadLedger();
+    }
   }
   $('campus-signed-in').hidden = !signedIn;
   $('campus-ledger').hidden = !signedIn;
@@ -217,9 +226,11 @@ function showBusiness(value) {
   $('campus-fields').disabled = businessBusy;
   $('interview-end').disabled = businessBusy;
   $('interview-end').textContent = endPending ? '确认结算' : '结束面试';
+  $('capture').classList.toggle('primary', !interview);
+  $('capture').classList.toggle('secondary', Boolean(interview));
   $('campus-logout').disabled = $('sidebar-logout').disabled = businessBusy || Boolean(interview);
   $('campus-user').textContent = username || '';
-  $('campus-balance').textContent = balance
+  $('campus-balance').textContent = balance && !balanceRefreshFailed
     ? '赠送 ' + durationText(balance.gift_seconds) + ' · 付费 ' + durationText(balance.paid_seconds)
     : '余额待刷新';
   const charged = settlement ? '本场扣时 ' + durationText(settlement.charged_seconds) : '';
@@ -440,8 +451,8 @@ function updateAudioMode() {
   if (captureBusy) $('capture-state').textContent = longAudioMode ? '整段收集中…' : captureSource === 'selftest' ? '自检中 · 不联网' : '正在采集' + audioSourceName(captureSource);
 }
 function showActiveCapture() {
-  $('capture-label').textContent = '停止采音';
-  $('capture').classList.add('recording');
+  $('capture-label').textContent = captureSource === 'selftest' ? '停止自检' : '暂停采音';
+  if (business.interview) $('interview-end').classList.add('recording');
   $('capture').disabled = $('long-audio').disabled = false;
   updateAudioMode();
 }
@@ -455,7 +466,7 @@ async function stopCapture(reason) {
   finally {
     capture = undefined; captureInputs = []; captureBusy = false; stopping = false;
     longAudioMode = false; updateAudioMode(); $('long-audio').disabled = false;
-    $('capture').classList.remove('recording');
+    $('interview-end').classList.remove('recording');
     $('capture-state').textContent = captureSource === 'selftest' ? '自检完成' : '已停止';
     $('self-test').disabled = false; $('meter-fill').style.width = '0%';
     showWorkspaceStatus();
@@ -753,7 +764,7 @@ for (const button of document.querySelectorAll('[data-view]')) button.onclick = 
   if (button.dataset.view === 'settings') void refreshMicrophones();
   if (button.dataset.view === 'knowledge') window.KnowledgeUI.refreshServerDocuments();
   if (button.dataset.view === 'interview-history') return openInterviewHistory();
-  if (button.dataset.view === 'entitlements') return loadLedger();
+  if (button.dataset.view === 'entitlements') return Promise.all([refreshQuotaBalance(), loadLedger()]);
 };
 const sidebarToggle = $('sidebar-toggle');
 sidebarToggle.onclick = () => {
@@ -788,7 +799,10 @@ $('campus-confirm').oninput = () => showCampusError();
 $('campus-restore-retry').onclick = restoreCampusAccess;
 $('campus-logout').onclick = $('sidebar-logout').onclick = () => {
   $('sidebar-quota-popover').hidePopover();
-  return businessAction(() => window.workbench.logoutAccount());
+  return businessAction(async () => {
+    await quotaRefresh;
+    return business.username ? window.workbench.logoutAccount() : business;
+  });
 };
 $('ledger-more').onclick = () => loadLedger(true);
 $('test-microphone').onclick = () => testAudioSource('microphone');
@@ -812,6 +826,11 @@ $('interview-end').onclick = () => businessAction(async () => {
   return window.workbench.endInterview();
 });
 window.workbench.onBusinessState(showBusiness);
+$('sidebar-quota-popover').ontoggle = event => {
+  if (event.newState === 'open') return refreshQuotaBalance();
+};
+window.onfocus = refreshQuotaBalance;
+setInterval(() => { if (!document.hidden) void refreshQuotaBalance(); }, QUOTA_REFRESH_INTERVAL_MS);
 $('long-audio').onclick = () => {
   longAudioMode = !longAudioMode;
   for (const input of captureInputs) input.segmenter.setLongAudioMode(longAudioMode);

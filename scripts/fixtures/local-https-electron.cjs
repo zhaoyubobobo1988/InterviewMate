@@ -40,6 +40,7 @@ async function runInterview() {
   await document.querySelector('[data-view="workspace"]').onclick();
   const startButton = document.getElementById('capture');
   const startLabel = document.getElementById('capture-label');
+  const endButton = document.getElementById('interview-end');
   const startButtons = Array.from(document.querySelectorAll('#workspace button'))
     .filter(button => button.textContent.trim() === '开始面试');
   const workspaceReady = startButtons.length === 1 && startButtons[0] === startButton
@@ -49,7 +50,9 @@ async function runInterview() {
   const ready = await api.getServiceStatus();
   window.AudioCapture = class extends window.AudioCapture { async start() {} };
   await startButton.onclick();
-  const captureStarted = !startButton.disabled && startLabel.textContent === '停止采音';
+  const captureStarted = !startButton.disabled && startLabel.textContent === '暂停采音'
+    && startButton.classList.contains('secondary') && endButton.matches('.capture-bar > .primary')
+    && endButton.textContent === '结束面试' && endButton.getClientRects().length > 0 && !endButton.disabled;
   const started = (await api.getConfig()).business;
   const sidebarLogoutDisabled = document.getElementById('sidebar-logout').disabled;
   const id = 'https-demo-question';
@@ -69,9 +72,9 @@ async function runInterview() {
     await api.ask(transcription.text, { id, requestId: transcription.requestId });
     await done;
   } finally { unsubscribe(); }
-  await document.getElementById('interview-end').onclick();
+  await endButton.onclick();
   const result = (await api.getConfig()).business;
-  const captureReset = !startButton.disabled && startLabel.textContent === '开始面试';
+  const captureReset = !startButton.disabled && startLabel.textContent === '开始面试' && endButton.hidden;
   const settledOverview = document.getElementById('quota-popover-total').textContent;
   const ledger = await api.listLedger(0);
   const { entries } = await api.listInterviewRecords();
