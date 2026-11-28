@@ -21,7 +21,7 @@ async function workspace(workbench = {}) {
     };
   }
   const context = {
-    window: { workbench: { onAnswer() {}, onBusinessState() {}, getCampusConnection: () => new Promise(() => {}), ...workbench } },
+    window: { workbench: { onAnswer() {}, onBusinessState() {}, restoreAccount: () => new Promise(() => {}), ...workbench } },
     document: {
       getElementById(id) { if (!elements.has(id)) elements.set(id, element()); return elements.get(id); },
       querySelectorAll: () => [], createElement: element,
@@ -75,7 +75,7 @@ test('工作台按钮独立于自动提问：预先开启、采音中提交、�
   await elements.get('capture').onclick();
   assert.equal(elements.get('segment-count').textContent, 3);
   assert.equal(elements.get('long-audio').attributes['aria-pressed'], 'false');
-  assert.equal(elements.get('capture-label').textContent, '开始录音');
+  assert.equal(elements.get('capture-label').textContent, '继续采音');
   assert.equal(elements.get('segmentation-mode').textContent, '按停顿分句');
 });
 
@@ -86,6 +86,7 @@ test('一键开场先检查两路音源，拒绝开场时关闭已打开的设�
     const { context, elements } = await workspace({
       async startInterview() {
         assert.deepEqual(opened, [['system', false], ['microphone', false]]);
+        assert.equal(elements.get('capture').disabled, true);
         starts++;
         return { username: 'student', interview: { interview_session_id: 'session' } };
       },
@@ -98,13 +99,16 @@ test('一键开场先检查两路音源，拒绝开场时关闭已打开的设�
       }
       async stop() { closed.push(this.source); }
     };
-    vm.runInContext("config = { practice: {}, asr: {} }; homeServices = { asr: true, answer: true }; showBusiness({ username: 'student', balance: { gift_seconds: 60, paid_seconds: 0 } });", context);
-    await elements.get('home-start').onclick();
+    vm.runInContext("config = { practice: {}, asr: {} }; workspaceServices = { asr: true, answer: true }; showBusiness({ username: 'student', balance: { gift_seconds: 60, paid_seconds: 0 } });", context);
+    assert.equal(elements.get('capture-label').textContent, '开始面试');
+    await elements.get('capture').onclick();
     assert.equal(starts, fail ? 0 : 1);
     if (fail) {
       assert.deepEqual(closed.sort(), ['microphone', 'system']);
+      assert.equal(elements.get('capture-label').textContent, '开始面试');
     } else {
       assert.equal(vm.runInContext('captureInputs.every(input => input.recording)', context), true);
+      assert.equal(elements.get('capture-label').textContent, '停止采音');
       assert.equal(elements.get('workbench-main').hidden, false);
       assert.equal(elements.get('workspace-overview').hidden, true);
     }

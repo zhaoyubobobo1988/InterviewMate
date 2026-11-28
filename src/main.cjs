@@ -21,7 +21,16 @@ const demoMode = !app.isPackaged && existsSync(path.join(workspaceData, 'https-d
 const dataDirectory = demoMode ? path.join(workspaceData, 'https-demo-data') : workspaceData;
 const configFile = path.join(dataDirectory, 'config.local.json');
 const SERVICE_REQUIRED = '请检查校内服务地址和转写模型配置';
-const assets = new Set(['index.html', 'styles.css', 'renderer.js', 'audio.js', 'pcm-worklet.js', 'knowledge.js', 'mucha-login-background.jpg', 'mucha-season-wordmarks.png']);
+const assets = new Set([
+  'index.html', 'styles.css', 'artwork.css', 'renderer.js', 'audio.js', 'pcm-worklet.js', 'knowledge.js',
+  'mucha-login-background.jpg', 'mucha-season-wordmarks.png',
+  'art/mucha-20950262.webp',
+  'art/mucha-8314370.webp',
+  'art/mucha-20950315.webp',
+  'art/mucha-20950265.webp',
+  'art/mucha-8314215.webp',
+  'art/mucha-16125934.webp',
+]);
 protocol.registerSchemesAsPrivileged([{ scheme: 'workbench', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
 mkdirSync(path.join(dataDirectory, 'electron'), { recursive: true });
 app.setPath('userData', path.join(dataDirectory, 'electron'));
@@ -161,7 +170,7 @@ app.whenReady().then(async () => {
   }
   fetchService = campus?.fetch ?? fetch;
   config = await loadConfig(configFile, { saveMigration: true });
-  if (demoMode || (campus && config.asr.baseUrl === DEFAULT_CONFIG.asr.baseUrl)) {
+  if (demoMode || (campus && config.asr.baseUrl !== campus.baseUrl)) {
     config.asr = { ...config.asr, baseUrl: campus.baseUrl, apiKey: '' };
     if (!demoMode) await saveConfig(configFile, config);
   }
@@ -191,10 +200,6 @@ app.whenReady().then(async () => {
     for (const controller of answerControllers.values()) controller.abort();
     window.webContents.reload();
   }, safeStorage, fetchService);
-  const assertEndpoint = baseUrl => {
-    if (demoMode && baseUrl !== campus.baseUrl) throw new Error('本机 HTTPS 演示使用自动分配的服务地址');
-    business.assertSameEndpoint(baseUrl);
-  };
   protocol.handle('workbench', request => {
     const url = new URL(request.url);
     const file = url.pathname.slice(1) || 'index.html';
@@ -215,16 +220,8 @@ app.whenReady().then(async () => {
     } catch (error) { console.error('系统音频采集失败:', error.message); callback(null); }
   });
   handle('connection:get', () => config.asr.baseUrl, { beforeLogin: true });
-  handle('connection:save', async baseUrl => {
-    const next = validateConfig({ ...config, asr: { ...config.asr, baseUrl } });
-    assertEndpoint(next.asr.baseUrl);
-    if (next.asr.baseUrl !== config.asr.baseUrl) next.asr.apiKey = '';
-    await saveConfig(configFile, next);
-    sharedConfig = config = next;
-    return config.asr.baseUrl;
-  }, { beforeLogin: true });
   handle('config:get', () => ({
-    config: publicConfig(config), answerSkills: ANSWER_SKILLS, knowledge: knowledge.snapshot(), configFile, version: app.getVersion(), business: business.state(),
+    config: publicConfig(config), answerSkills: ANSWER_SKILLS, knowledge: knowledge.snapshot(), version: app.getVersion(), business: business.state(),
     windowPrivacy: window.isContentProtected(), supportContact: campus?.supportContact || '', update: updateStatus(),
   }));
   handle('window:privacy', async enabled => {
@@ -233,30 +230,15 @@ app.whenReady().then(async () => {
     window.setContentProtection(enabled);
     return window.isContentProtected();
   });
-  handle('config:save', async input => {
-    const next = validateConfig(input);
-    assertEndpoint(next.asr.baseUrl);
-    next.practice.serverKnowledge = config.practice.serverKnowledge;
-    if (!next.asr.apiKey && next.asr.baseUrl === config.asr.baseUrl) next.asr.apiKey = config.asr.apiKey;
-    const shared = { asr: { ...next.asr, hotwords: sharedConfig.asr.hotwords }, practice: sharedConfig.practice };
-    await savePersonalSettings(next);
-    await saveConfig(configFile, shared);
-    sharedConfig = shared;
-    return publicConfig(config);
-  });
-  handle('config:reset', async () => {
-    const next = { asr: { ...config.asr, hotwords: '' }, practice: structuredClone(DEFAULT_CONFIG.practice) };
-    await savePersonalSettings(next, false);
-    await preferences.save(accountKey(business.account, demoMode), { windowOpacity: 1 });
-    window.setContentProtection(false);
-    window.setOpacity(1);
-    return publicConfig(config);
-  });
   handle('skills:save', async input => {
     if (!input || typeof input.answerSkill !== 'string') throw new Error('请选择回答风格 Skill');
-    const next = validateConfig({ ...config, practice: { ...config.practice, answerSkill: input.answerSkill, systemPrompt: input.systemPrompt } });
+    const { answerSkill, systemPrompt, hotwords = config.asr.hotwords, autoAsk = config.practice.autoAsk } = input;
+    const next = validateConfig({
+      asr: { ...config.asr, hotwords },
+      practice: { ...config.practice, answerSkill, systemPrompt, autoAsk },
+    });
     await savePersonalSettings(next);
-    return config.practice;
+    return { ...config.practice, hotwords: config.asr.hotwords };
   });
   handle('business:restore', () => accountResult(() => business.restore(config.asr.baseUrl)), { beforeLogin: true });
   handle('business:register', credentials => accountResult(() => business.register(config.asr.baseUrl, credentials)), { beforeLogin: true });

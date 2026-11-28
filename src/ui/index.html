@@ -6,6 +6,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'none'">
   <title>InterviewMate · 面试助理</title>
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="artwork.css">
   <script src="audio.js" defer></script>
   <script src="knowledge.js" defer></script>
   <script src="renderer.js" defer></script>
@@ -43,12 +44,6 @@
           <div class="campus-mode"><span id="campus-mode-prompt">首次使用？</span><button id="campus-register" class="button quiet" type="button">注册账号</button></div>
         </fieldset>
       </form>
-      <button id="campus-connection" class="button quiet campus-connection" type="button" aria-controls="campus-connection-form" aria-expanded="false">连接设置</button>
-      <form id="campus-connection-form" class="campus-connection-form" hidden>
-        <label>校内服务地址<input id="campus-service-url" type="url" required></label>
-        <p id="campus-connection-error" class="campus-error" role="alert" hidden></p>
-        <button class="button secondary" type="submit">保存地址</button>
-      </form>
     </section>
   </main>
   <aside id="sidebar" class="sidebar" hidden>
@@ -57,11 +52,10 @@
       <button id="sidebar-toggle" class="sidebar-toggle" type="button" aria-controls="sidebar" aria-expanded="true" aria-label="收起左侧导航" title="收起左侧导航"></button>
     </div>
     <nav aria-label="主导航">
-      <button class="nav" data-view="home" title="首页"><span class="nav-home-icon" aria-hidden="true">⌂</span><span class="nav-label">首页</span></button>
       <button class="nav active" data-view="workspace" title="面试工作台"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M4 10h16M10 10v10"/></svg><span class="nav-label">面试工作台</span></button>
-      <button class="nav" data-view="skills" title="回答风格 Skill"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z"/></svg><span class="nav-label">回答风格 Skill</span></button>
+      <button class="nav" data-view="skills" title="回答风格与热词"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z"/></svg><span class="nav-label">回答风格与热词</span></button>
       <button class="nav" data-view="knowledge" title="知识库"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5c-3-2-6-2-9-1v15c3-1 6-1 9 1 3-2 6-2 9-1V4c-3-1-6-1-9 1zM12 5v15"/></svg><span class="nav-label">知识库</span></button>
-      <button class="nav" data-view="settings" title="接口与设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg><span class="nav-label">接口与设置</span></button>
+      <button class="nav" data-view="settings" title="设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg><span class="nav-label">设置</span></button>
       <button class="nav" data-view="interview-history" title="面试记录">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3.5 2"/></svg>
         <span class="nav-label">面试记录</span>
@@ -74,49 +68,21 @@
     <div class="sidebar-bottom"><span class="local-dot"></span> 本地运行 <span id="version">v0.1.0</span></div>
   </aside>
   <main id="workbench-main" hidden>
-    <section id="home" class="view" hidden aria-labelledby="home-title">
-      <header class="page-header"><h1 id="home-title">首页</h1></header>
-      <div class="home-panel">
-        <div>
-          <p class="home-label">可用时长</p>
-          <p id="home-balance" class="home-balance">—</p>
-          <p id="home-balance-note" class="home-note" role="status" hidden></p>
-        </div>
-        <div class="home-actions">
-          <p id="home-service" class="home-service" role="status">待登录</p>
-          <p id="home-service-detail" class="home-note" hidden></p>
-          <button id="home-start" class="button primary" type="button" disabled>开始面试</button>
-        </div>
-      </div>
-      <section class="home-audio settings-section" aria-labelledby="home-audio-title">
-        <h2 id="home-audio-title">音源检查</h2>
-        <label>麦克风<select id="microphone-device"><option value="">系统默认麦克风</option></select></label>
-        <div class="audio-check-row">
-          <button id="test-microphone" class="button secondary" type="button">测试麦克风</button>
-          <span id="microphone-test-status" role="status">待检查</span>
-        </div>
-        <div class="audio-check-row">
-          <button id="test-system" class="button secondary" type="button">测试系统声音</button>
-          <span id="system-test-status" role="status">电脑当前播放的声音</span>
-        </div>
-      </section>
-    </section>
-    <section id="workspace" class="view" aria-label="面试工作台">
+    <section id="workspace" class="view" aria-label="面试工作台" hidden>
       <div id="workspace-overview" class="connection-strip">
-        <span><i id="asr-dot"></i>InterviewMate 服务 <strong id="asr-status">待配置</strong></span>
-        <span id="connection-note" class="connection-note">在接口与设置中填写个人访问密钥</span>
+        <span role="status"><i id="asr-dot"></i>InterviewMate 服务 <strong id="asr-status">待检查</strong></span>
+        <span id="connection-note" class="connection-note" hidden></span>
         <label class="button secondary" title="让支持的截屏、录屏和屏幕共享跳过此窗口"><input id="window-privacy" type="checkbox" disabled>窗口隐私</label>
       </div>
       <section class="campus-bar" aria-label="校内账号与场次">
         <button id="campus-account" class="button secondary" type="button">账号与余额</button>
         <span id="campus-status" role="status">未登录</span>
         <span id="interview-notice" class="status-pill" role="status" hidden></span>
-        <button id="interview-start" class="button primary" type="button" hidden>开始面试</button>
         <button id="interview-end" class="button secondary" type="button" hidden>结束面试</button>
       </section>
       <section class="capture-bar" aria-label="采音控制">
-        <label>采集音源<select id="source"><option value="dual">麦克风和系统声音</option><option value="microphone">麦克风</option><option value="system">系统声音（电脑播放）</option></select></label>
-        <button id="capture" class="button primary"><span class="record-dot"></span><span id="capture-label">开始面试</span></button>
+        <label>采集音源<select id="source" disabled><option value="dual">麦克风和系统声音</option><option value="microphone">麦克风</option><option value="system">系统声音（电脑播放）</option></select></label>
+        <button id="capture" class="button primary" type="button" disabled><span class="record-dot"></span><span id="capture-label">开始面试</span></button>
         <button id="long-audio" class="button secondary" aria-pressed="false" aria-describedby="segmentation-mode" title="开启后不按停顿分段，再次点击提交整段音频；单段最长 5 分钟">长音频处理</button>
         <button id="self-test" class="button secondary">本地音频自检</button>
         <button id="import-audio" class="button secondary" title="导入 30 秒内、最大 12 MB 的 WAV 音频进行识别">导入 WAV</button>
@@ -131,7 +97,7 @@
             <h2>问题列表</h2><div id="question-list"></div>
           </nav>
           <div class="panel-header"><h2>识别记录 <span id="segment-count">0</span></h2><span id="segmentation-mode" class="muted" role="status">按停顿分句</span></div>
-          <div id="segments" class="scroll-area"><div id="transcript-empty" class="empty-state"><svg viewBox="0 0 48 48" aria-hidden="true"><rect x="18" y="7" width="12" height="23" rx="6"/><path d="M12 23a12 12 0 0024 0M24 35v7M18 42h12"/></svg><h3>先听一个问题</h3><p>点击“开始面试”，或运行本地音频自检。<br>接入识别接口后，文字会出现在这里。</p></div></div>
+          <div id="segments" class="scroll-area"><div id="transcript-empty" class="empty-state"><svg viewBox="0 0 48 48" aria-hidden="true"><rect x="18" y="7" width="12" height="23" rx="6"/><path d="M12 23a12 12 0 0024 0M24 35v7M18 42h12"/></svg><h3>先听一个问题</h3><p>点击「开始面试」后自动采音，识别文字会出现在这里。</p></div></div>
           <div class="panel-footer">16 kHz · 单声道 · 每帧 100 ms</div>
         </section>
         <section class="panel answer-panel">
@@ -144,10 +110,22 @@
       <footer class="diagnostics"><span id="diagnostic-summary">尚未采音</span><span id="queue-status">没有等待中的任务</span></footer>
     </section>
     <section id="skills" class="view" hidden>
-      <header class="page-header"><div><p class="breadcrumb">SKILLS / 表达方式</p><h1>好答案，也有你的风格。</h1><p class="description">选一种表达方式，让回答更贴近此刻的需要。</p></div><span id="active-skill" class="status-pill">当前使用：自定义</span></header>
+      <header class="page-header"><h1>回答风格与热词</h1><span id="active-skill" class="status-pill">当前使用：自定义</span></header>
       <form id="skills-form" class="skills-layout">
-        <fieldset class="skill-picker"><legend>回答风格 Skill</legend><p class="section-intro">四种内置风格，也可以由你定义。</p><div id="skill-options" class="skill-options"></div></fieldset>
-        <section class="skill-preview" aria-labelledby="skill-preview-title"><div class="preview-heading"><div><p class="eyebrow">风格预览</p><h2 id="skill-preview-title">自定义</h2></div><button id="customize-skill" class="button quiet" type="button">复制为自定义</button></div><p id="skill-description" class="preview-description"></p><label class="prompt-label" for="system-prompt">回答规则</label><textarea id="system-prompt" class="prompt-editor" maxlength="12000" rows="15" spellcheck="false" aria-describedby="skill-help"></textarea><p id="skill-help" class="field-note"></p><div class="skill-actions"><span id="skills-result" role="status"></span><button class="button primary" type="submit">应用此风格 <span aria-hidden="true">↗</span></button></div></section>
+        <fieldset class="skill-picker"><legend>回答风格</legend><div id="skill-options" class="skill-options"></div></fieldset>
+        <section class="skill-preview" aria-labelledby="skill-preview-title">
+          <div class="preview-heading"><h2 id="skill-preview-title">自定义</h2><button id="customize-skill" class="button quiet" type="button">复制为自定义</button></div>
+          <p id="skill-description" class="preview-description"></p>
+          <label class="prompt-label" for="system-prompt">回答规则</label>
+          <textarea id="system-prompt" class="prompt-editor" maxlength="12000" spellcheck="false" aria-describedby="skill-help"></textarea>
+          <p id="skill-help" class="field-note"></p>
+          <div class="skill-hotwords">
+            <label for="asr-hotwords">个人识别热词</label>
+            <textarea id="asr-hotwords" rows="3" maxlength="3000" spellcheck="false" aria-describedby="hotwords-help" placeholder="例如 滚珠丝杠，有限元分析，PLC"></textarea>
+            <p id="hotwords-help" class="field-note">填写专业术语、缩写或姓名。可以用换行或逗号分隔，最多 100 个。</p>
+          </div>
+          <div class="skill-actions"><span id="skills-result" role="status"></span><button class="button primary" type="submit">保存偏好</button></div>
+        </section>
       </form>
     </section>
     <section id="knowledge" class="view" hidden>
@@ -170,34 +148,29 @@
       <dialog id="kb-document-dialog" class="kb-dialog kb-document-dialog"><form id="kb-document-form"><div class="dialog-heading"><h2 id="kb-document-dialog-title">写一条资料</h2><button class="dialog-close" type="button" data-close-dialog="kb-document-dialog" aria-label="关闭">×</button></div><label>资料标题<input id="kb-document-title" maxlength="160" required placeholder="给资料起个容易找到的名字"></label><label>资料正文<textarea id="kb-document-text" rows="14" maxlength="500000" required placeholder="粘贴项目事实、技术笔记或你准备好的问答……"></textarea></label><div class="dialog-actions"><span id="kb-document-error" role="status"></span><button class="button primary" type="submit">保存资料</button></div></form></dialog>
     </section>
     <section id="settings" class="view" hidden>
-      <header class="page-header"><div><p class="breadcrumb">SETTINGS / 连接与偏好</p><h1>接口与设置</h1></div></header>
-      <form id="settings-form">
-        <div class="settings-grid">
-          <section class="settings-section">
-            <h2>InterviewMate 服务</h2>
-            <p class="muted">语音识别和 AI 回答共用这个连接。回答模型由服务端管理。</p>
-            <label>服务根地址<input id="asr-url" type="url" placeholder="http://127.0.0.1:18085/v1"></label>
-            <label>转写模型名<input id="asr-model" placeholder="服务提供的模型标识"></label>
-            <label>个人访问密钥<input id="asr-key" type="password" autocomplete="off" placeholder="填写管理员提供的密钥"></label>
-            <p class="field-note">使用 自建服务前，请先连接内网或 VPN。</p>
-          </section>
-          <section class="settings-section">
-            <h2>个人识别热词</h2>
-            <label>选填<textarea id="asr-hotwords" rows="6" maxlength="3000" spellcheck="false" placeholder="每行一个，也可以用逗号分隔，例如滚珠丝杠、有限元分析、PLC、CNC"></textarea></label>
-            <p class="field-note">最多 100 个专业术语、缩写或姓名，随音频发送给服务端辅助识别。</p>
-          </section>
-        </div>
-        <section class="practice-settings"><h2>采音偏好</h2><div class="settings-row"><label>断句静音窗口（毫秒）<input id="silence" type="number" min="250" max="2000" step="50" required></label><label>音量阈值<input id="threshold" type="number" min="0.001" max="0.2" step="0.001" required></label></div><p class="field-note">持续静音后提交一段音频。自动提问可在工作台开关。</p></section>
-        <div class="settings-actions"><button type="submit" class="button primary">保存设置</button><button id="reset-settings" type="button" class="button secondary">恢复默认设置</button><span id="settings-result" role="status"></span></div><p class="config-path">本地配置 <span id="config-path"></span></p>
-      </form>
-      <section class="settings-section home-audio" aria-labelledby="help-title">
-        <h2 id="help-title">使用说明与诊断</h2>
-        <p>连接校内 VPN，登录后检查两路音源，选择「开始面试」。结束后在「面试记录」查看问答和录音。</p>
-        <p>管理员联系方式 <span id="support-contact">请向校内试用组织者获取</span></p>
-        <button id="export-diagnostics" type="button" class="button secondary">导出脱敏诊断日志</button>
-        <p id="update-status" role="status">更新通道未配置</p>
-        <button id="install-update" type="button" class="button secondary" hidden>下载并安装更新</button>
-      </section>
+      <header class="page-header"><h1>设置</h1></header>
+      <div class="settings-overview">
+        <section class="settings-section settings-extra" aria-labelledby="audio-check-title">
+          <h2 id="audio-check-title">音源检查</h2>
+          <label>麦克风<select id="microphone-device"><option value="">系统默认麦克风</option></select></label>
+          <div class="audio-check-row">
+            <button id="test-microphone" class="button secondary" type="button">测试麦克风</button>
+            <span id="microphone-test-status" role="status">待检查</span>
+          </div>
+          <div class="audio-check-row">
+            <button id="test-system" class="button secondary" type="button">测试系统声音</button>
+            <span id="system-test-status" role="status">电脑当前播放的声音</span>
+          </div>
+        </section>
+        <section class="settings-section settings-extra" aria-labelledby="help-title">
+          <h2 id="help-title">使用说明与诊断</h2>
+          <p>连接校内 VPN，登录后在面试工作台选择「开始面试」，客户端会检查两路音源并自动采音。结束后在「面试记录」查看问答和录音。</p>
+          <p>管理员联系方式 <span id="support-contact">请向校内试用组织者获取</span></p>
+          <button id="export-diagnostics" type="button" class="button secondary">导出脱敏诊断日志</button>
+          <p id="update-status" role="status">更新通道未配置</p>
+          <button id="install-update" type="button" class="button secondary" hidden>下载并安装更新</button>
+        </section>
+      </div>
     </section>
     <section id="interview-history" class="view" hidden>
       <header class="page-header"><h1>面试记录</h1></header>

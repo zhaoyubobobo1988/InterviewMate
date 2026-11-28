@@ -89,9 +89,15 @@ test('实际主进程 Skill IPC 只改风格，四种内置与自定义规则真
   await handlers.get('business:start')(event);
   const catalog = await handlers.get('config:get')(event);
   assert.equal(catalog.answerSkills.length, 5);
+  const updated = await handlers.get('skills:save')(event, {
+    answerSkill: 'interview', systemPrompt: initial.practice.systemPrompt, hotwords: 'PLC，plc\n有限元', autoAsk: true,
+  });
+  assert.equal(updated.hotwords, 'PLC\n有限元');
+  assert.equal(updated.autoAsk, true);
   for (const skill of core.ANSWER_SKILLS) {
     const practice = await handlers.get('skills:save')(event, { answerSkill: skill.id, systemPrompt: initial.practice.systemPrompt });
     assert.equal(practice.answerSkill, skill.id);
+    assert.equal(practice.hotwords, 'PLC\n有限元');
     const saved = await core.loadConfig(file);
     assert.deepEqual(saved.asr, initial.asr);
     assert.equal(saved.practice.silenceMs, initial.practice.silenceMs);
@@ -113,6 +119,10 @@ test('实际主进程 Skill IPC 只改风格，四种内置与自定义规则真
   assert.equal(new Set(submitted.map(request => request.body.settings.systemPrompt)).size, 5);
   assert.equal(events.filter(event => event.type === 'done').length, 5);
   await assert.rejects(handlers.get('skills:save')(event, { answerSkill: 'invalid', systemPrompt: '' }), /有效的回答风格/);
+  await assert.rejects(handlers.get('skills:save')(event, { answerSkill: 'interview', systemPrompt: '', hotwords: false }), /识别热词/);
   const preferences = JSON.parse(await fs.readFile(path.join(root, 'local-data', 'account-preferences.json'), 'utf8'));
-  assert.equal(Object.values(preferences)[0].practice.answerSkill, 'custom');
+  const [personal] = Object.values(preferences);
+  assert.equal(personal.practice.answerSkill, 'custom');
+  assert.equal(personal.hotwords, 'PLC\n有限元');
+  assert.equal(personal.practice.autoAsk, true);
 });

@@ -1,10 +1,8 @@
 const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('workbench', {
   getCampusConnection: () => ipcRenderer.invoke('connection:get'),
-  saveCampusConnection: baseUrl => ipcRenderer.invoke('connection:save', baseUrl),
   getConfig: () => ipcRenderer.invoke('config:get'),
   setWindowPrivacy: enabled => ipcRenderer.invoke('window:privacy', enabled),
-  saveConfig: value => ipcRenderer.invoke('config:save', value),
   saveAnswerSkill: value => ipcRenderer.invoke('skills:save', value),
   getKnowledge: () => ipcRenderer.invoke('knowledge:get'),
   createKnowledge: value => ipcRenderer.invoke('knowledge:create', value),
@@ -20,7 +18,6 @@ contextBridge.exposeInMainWorld('workbench', {
   listServerKnowledge: () => ipcRenderer.invoke('server-knowledge:list'),
   toggleServerKnowledge: enabled => ipcRenderer.invoke('server-knowledge:toggle', enabled),
   uploadServerKnowledge: (kind, documentId) => ipcRenderer.invoke('server-knowledge:upload', { kind, documentId }),
-  resetConfig: () => ipcRenderer.invoke('config:reset'),
   restoreAccount: () => ipcRenderer.invoke('business:restore'),
   registerAccount: credentials => ipcRenderer.invoke('business:register', credentials),
   loginAccount: credentials => ipcRenderer.invoke('business:login', credentials),

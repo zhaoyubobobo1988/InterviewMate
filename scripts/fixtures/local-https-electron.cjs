@@ -7,13 +7,36 @@ async function runInterview() {
   const locked = await api.getConfig().then(() => false, error => error.message.includes('请先登录'));
   const baseUrl = await api.getCampusConnection();
   const demoLabeled = document.title.includes('本机 HTTPS 演示');
-  const addressLocked = await api.saveCampusConnection('https://127.0.0.1:1/v1').then(
-    () => false, error => error.message.includes('自动分配的服务地址'));
+  const managedConnection = !document.querySelector('#campus-connection, #asr-url, #asr-model, #asr-key, #silence, #threshold')
+    && !['saveCampusConnection', 'saveConfig', 'resetConfig'].some(name => name in api);
   const login = await api.loginAccount({ username: '演示', password: 'demo-pass' });
   if (login.error) throw new Error(login.error.message);
+  await restoreCampusAccess();
+  await document.querySelector('[data-view="skills"]').onclick();
+  const skillsForm = document.getElementById('skills-form');
+  const hotwords = document.getElementById('asr-hotwords');
+  const draft = document.getElementById('skill-custom');
+  draft.checked = true;
+  draft.onchange();
+  hotwords.value = 'PLC，plc\n滚珠丝杠';
+  await skillsForm.onsubmit(new Event('submit'));
+  const saved = (await api.getConfig()).config;
+  const savedPreferences = skillsForm.contains(hotwords) && hotwords.value === 'PLC\n滚珠丝杠'
+    && saved.asr.hotwords === hotwords.value && saved.practice.answerSkill === 'custom';
+  await document.querySelector('[data-view="workspace"]').onclick();
+  const startButton = document.getElementById('capture');
+  const startLabel = document.getElementById('capture-label');
+  const startButtons = Array.from(document.querySelectorAll('#workspace button'))
+    .filter(button => button.textContent.trim() === '开始面试');
+  const workspaceReady = startButtons.length === 1 && startButtons[0] === startButton
+    && startButton.getClientRects().length > 0 && !startButton.disabled;
+  const hasHome = Boolean(document.querySelector('#home, [data-view="home"]'));
   const hasOldKey = (await api.getConfig()).config.asr.hasKey;
   const ready = await api.getServiceStatus();
-  const started = await api.startInterview();
+  window.AudioCapture = class extends window.AudioCapture { async start() {} };
+  await startButton.onclick();
+  const captureStarted = !startButton.disabled && startLabel.textContent === '停止采音';
+  const started = (await api.getConfig()).business;
   const id = 'https-demo-question';
   const pcm = new Int16Array(16000).buffer;
   const transcription = await api.transcribe(pcm, { id });
@@ -31,12 +54,15 @@ async function runInterview() {
     await api.ask(transcription.text, { id, requestId: transcription.requestId });
     await done;
   } finally { unsubscribe(); }
-  const result = await api.endInterview();
+  await document.getElementById('interview-end').onclick();
+  const result = (await api.getConfig()).business;
+  const captureReset = !startButton.disabled && startLabel.textContent === '开始面试';
   const ledger = await api.listLedger(0);
   const { entries } = await api.listInterviewRecords();
   const history = entries[0];
   const wav = await api.getInterviewAudio(history.id, id);
-  return { locked, baseUrl, demoLabeled, addressLocked, login, hasOldKey, ready, started, transcription, deltas, result, ledger, history, wavSize: wav.byteLength };
+  return { locked, baseUrl, demoLabeled, managedConnection, savedPreferences, login, workspaceReady, hasHome,
+    hasOldKey, ready, captureStarted, started, transcription, deltas, result, captureReset, ledger, history, wavSize: wav.byteLength };
 }
 
 app.once('browser-window-created', (_event, window) => {
@@ -48,15 +74,20 @@ app.once('browser-window-created', (_event, window) => {
       assert.match(result.baseUrl, /^https:\/\/127\.0\.0\.1:\d+\/v1$/);
       assert.notEqual(result.baseUrl, 'https://127.0.0.1:1/v1');
       assert.equal(result.demoLabeled, true);
-      assert.equal(result.addressLocked, true);
+      assert.equal(result.managedConnection, true);
+      assert.equal(result.savedPreferences, true);
       assert.equal(result.hasOldKey, false);
       assert.equal(result.login.business.balance.gift_seconds, 300);
+      assert.equal(result.workspaceReady, true);
+      assert.equal(result.hasHome, false);
       assert.deepEqual(result.ready, { asr: true, answer: true });
+      assert.equal(result.captureStarted, true);
       assert(result.started.interview?.interview_session_id);
       assert.match(result.transcription.text, /项目/);
       assert.equal(result.deltas.length, 2);
       assert.equal(result.result.settlement.charged_seconds, 2);
       assert.equal(result.result.balance.gift_seconds, 298);
+      assert.equal(result.captureReset, true);
       assert.equal(result.ledger.entries[0].entry_kind, 'usage');
       assert.equal(result.history.chargedSeconds, 2);
       assert.match(result.history.questions[0].answer, /项目目标/);
@@ -70,7 +101,19 @@ app.once('browser-window-created', (_event, window) => {
       assert.equal(registered.error, undefined);
       assert.equal(registered.business.username, '联调新号');
       assert.equal(registered.business.balance.gift_seconds, 0);
-      console.log('PASS: Windows 启动本机 HTTPS、替换失效地址、TLS 登录、健康检查、开场、WAV 转写、SSE 回答、结算和零余额注册。');
+      const zeroBalance = await window.webContents.executeJavaScript(`
+        restoreCampusAccess().then(() => {
+          const start = document.getElementById('capture');
+          const notice = document.getElementById('interview-notice');
+          return {
+            startDisabled: start.getClientRects().length > 0 && start.disabled,
+            notice: notice.hidden ? '' : notice.textContent,
+          };
+        })
+      `);
+      assert.equal(zeroBalance.startDisabled, true);
+      assert.match(zeroBalance.notice, /没有可用时长/);
+      console.log('PASS: 本机 HTTPS 登录、预设连接、热词与回答风格保存、一键开场、转写、回答及结算。');
       app.quit();
     } catch (error) {
       console.error(error);

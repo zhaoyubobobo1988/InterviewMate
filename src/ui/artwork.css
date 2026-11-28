@@ -1,0 +1,81 @@
+body:has(#workbench-main:not([hidden])) {
+  --surface: rgb(255 252 246 / .70);
+  --border: rgb(128 101 71 / .24);
+  --muted: #6e6253;
+  --art-wash: rgb(from var(--art-paper) r g b / var(--art-veil, .36));
+  background-color: var(--art-paper);
+}
+
+#workbench-main:not([hidden]) {
+  background-image:
+    linear-gradient(180deg, rgb(from var(--art-paper) r g b / .82), rgb(from var(--art-paper) r g b / .64) 140px, var(--art-wash) 42%),
+    var(--art-image);
+  background-position: center, center var(--art-focus, 50%);
+  background-size: cover;
+  background-repeat: no-repeat;
+  background-attachment: fixed;
+}
+
+/* Choose the vertical crop for each Mucha artwork. */
+body:has(#workspace:not([hidden])) {
+  --art-image: url("art/mucha-20950262.webp");
+  --art-paper: #eeeee3;
+  --art-focus: 42%;
+  --art-veil: .52;
+  --surface: rgb(255 253 248 / .79);
+}
+body:has(#skills:not([hidden])) {
+  --art-image: url("art/mucha-8314370.webp");
+  --art-paper: #efe9de;
+  --art-focus: 32%;
+}
+body:has(#knowledge:not([hidden])) {
+  --art-image: url("art/mucha-20950315.webp");
+  --art-paper: #efebe0;
+  --art-focus: 41%;
+}
+body:has(#settings:not([hidden])) {
+  --art-image: url("art/mucha-20950265.webp");
+  --art-paper: #eeeadc;
+  --art-focus: 45%;
+}
+body:has(#interview-history:not([hidden])) {
+  --art-image: url("art/mucha-8314215.webp");
+  --art-paper: #f2ebdf;
+  --art-focus: 23%;
+  --art-veil: .49;
+}
+body:has(#entitlements:not([hidden])) {
+  --art-image: url("art/mucha-16125934.webp");
+  --art-paper: #f2e9da;
+  --art-focus: 44%;
+}
+
+#sidebar {
+  background: rgb(250 246 236 / .76);
+  border-right-color: var(--border);
+  backdrop-filter: blur(10px);
+}
+#sidebar .nav.active {
+  background: rgb(130 96 62 / .13);
+}
+
+#workbench-main :is(.panel, .capture-bar, .skill-card, .skill-preview, .kb-settings, .kb-content,
+  .settings-extra, .history-detail, .campus-panel, .ledger-panel) {
+  backdrop-filter: blur(5px);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / .50), 0 6px 20px rgb(73 55 35 / .04);
+}
+#workbench-main :is(.settings-extra, .history-detail) {
+  padding: 20px 24px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+#workbench-main :is(.connection-strip, .connection-note, .diagnostics, .description, .field-note,
+  .empty-state p, .panel-footer, .kb-privacy, .skill-card-description, .skill-card-footer, .muted) {
+  color: var(--muted);
+}
+
+@media (forced-colors: active) {
+  #workbench-main:not([hidden]) { background-image: none; }
+}

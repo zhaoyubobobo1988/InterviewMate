@@ -327,13 +327,12 @@ test('主进程分别提交转写和回答，按题停止一条回答', { timeou
   assert.deepEqual(events.filter(item => item.type === 'cancelled').map(item => item.id), ['one']);
   assert.equal(active.get('two').destroyed, false);
   active.get('two').end(sse({ type: 'done', question_id: 'two' }));
-  const sameServer = { ...config, asr: { ...provider, apiKey: '' } };
-  assert.equal((await handlers.get('config:save')(event, sameServer)).asr.hasKey, true);
+  assert.equal((await handlers.get('config:get')(event)).config.asr.hasKey, true);
   await handlers.get('business:end')(event);
   await handlers.get('business:logout')(event);
   assert.equal(reloads, 1);
-  const changedAddress = 'https://other.local/v1';
-  assert.equal(await handlers.get('connection:save')(event, changedAddress), changedAddress);
-  assert.equal((await core.loadConfig(path.join(root, 'local-data/config.local.json'))).asr.apiKey, '');
+  assert.equal(await handlers.get('connection:get')(event), provider.baseUrl);
+  assert.equal(handlers.has('connection:save'), false);
+  assert.equal(handlers.has('config:save'), false);
   await assert.rejects(handlers.get('answer:start')(event, { question: '问题' }), /请先登录校内账号/);
 });
