@@ -2,6 +2,7 @@ const $ = id => document.getElementById(id);
 if (window.location?.search === '?local-https-demo') {
   document.title = 'InterviewMate · 本机 HTTPS 演示';
   document.querySelector('#campus-access .brand strong').textContent = document.title;
+  $('workspace-service-label').textContent = '本机 HTTPS 演示';
 }
 let config, capture, captureSource, captureBusy = false, stopping = false, audioTesting = false;
 let captureInputs = [];
@@ -13,7 +14,9 @@ let toastTimer;
 let business = {}, businessBusy = false;
 let registering = false;
 let workspaceCheck = 0, workspaceServices, balanceRefreshFailed = false;
+const LEDGER_PAGE_SIZE = 50;
 let ledgerRequest = 0, ledgerOffset = 0;
+let quotaUsageCheck = 0, quotaUsage = {};
 let answerSkills = [], customSystemPrompt = '';
 const automaticAnswers = new Map();
 const answerCards = new Map();
@@ -25,6 +28,7 @@ function updateStopButton() { $('stop-answer').disabled = !answering && !automat
 function toast(message) { $('toast').textContent = message; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').hidden = true; }, 6500); }
 function showView(name) {
   if (!business.username) name = 'campus-access';
+  $('sidebar-quota-popover').hidePopover();
   if (name !== 'interview-history' && historyAudioUrl) clearHistoryAudio();
   const onLogin = name === 'campus-access';
   $('campus-access').hidden = !onLogin;
@@ -82,9 +86,29 @@ function durationText(seconds) {
   const minutes = Math.floor(seconds / 60);
   return (minutes ? minutes + ' 分 ' : '') + (seconds % 60) + ' 秒';
 }
+function showSidebarAccount(username, balance, remaining) {
+  $('sidebar-account').hidden = !username;
+  $('sidebar-username').textContent = username || '';
+  $('sidebar-avatar').textContent = Array.from(username || '')[0]?.toUpperCase() || '';
+  const ring = $('sidebar-quota');
+  const { usedSeconds, failed } = quotaUsage;
+  const usageKnown = remaining !== null && usedSeconds !== undefined;
+  const totalSeconds = usageKnown ? remaining + usedSeconds : 0;
+  ring.style.setProperty('--remaining-share', (totalSeconds ? 100 * remaining / totalSeconds : 0) + '%');
+  ring.setAttribute('data-status', usageKnown ? 'ready' : 'unknown');
+  const total = remaining === null ? '—' : durationText(remaining);
+  $('quota-popover-total').textContent = total;
+  $('quota-popover-gift').textContent = remaining === null ? '—' : durationText(balance.gift_seconds);
+  $('quota-popover-paid').textContent = remaining === null ? '—' : durationText(balance.paid_seconds);
+  $('quota-popover-used').textContent = failed ? '暂时无法读取' : usedSeconds === undefined ? '—' : durationText(usedSeconds);
+  const duration = remaining === null ? '可用时长待刷新' : '可用时长 ' + total;
+  const label = username ? `${username}，${duration}。查看额度概览` : '';
+  $('sidebar-quota-trigger').setAttribute('aria-label', label);
+}
 function showWorkspaceStatus() {
   const { username, balance, interview, notice, endPending } = business;
   const remaining = balance && !balanceRefreshFailed ? balance.gift_seconds + balance.paid_seconds : null;
+  showSidebarAccount(username, balance, remaining);
   const unavailable = workspaceServices ? [
     !workspaceServices.asr && '语音转写', !workspaceServices.answer && 'AI 回答',
   ].filter(Boolean) : [];
@@ -149,19 +173,44 @@ async function loadLedger(append = false) {
     ledgerOffset += entries.length;
     $('ledger-table').hidden = ledgerOffset === 0;
     $('ledger-status').textContent = ledgerOffset ? '' : '暂无额度流水';
-    $('ledger-more').hidden = entries.length < 50;
+    $('ledger-more').hidden = entries.length < LEDGER_PAGE_SIZE;
   } catch (error) {
     if (request !== ledgerRequest || username !== business.username) return;
     $('ledger-status').textContent = `暂时无法读取额度流水：${error.message}`;
     $('ledger-more').hidden = !append;
   }
 }
+async function refreshQuotaUsage(check) {
+  let offset = 0, used = 0, entries;
+  try {
+    do {
+      ({ entries } = await window.workbench.listLedger(offset));
+      if (check !== quotaUsageCheck) return;
+      for (const entry of entries) {
+        if (entry.entry_kind === 'usage') used -= entry.gift_delta_seconds + entry.paid_delta_seconds;
+      }
+      offset += entries.length;
+    } while (entries.length === LEDGER_PAGE_SIZE);
+    quotaUsage = { usedSeconds: used };
+  } catch {
+    if (check !== quotaUsageCheck) return;
+    quotaUsage = { failed: true };
+  }
+  showWorkspaceStatus();
+}
 function showBusiness(value) {
-  const hadInterview = business.interview;
-  const wasSignedIn = Boolean(business.username);
+  const previous = business;
+  const hadInterview = previous.interview;
+  const wasSignedIn = Boolean(previous.username);
   business = value || {};
   const { username, balance, interview, settlement, endPending } = business;
   const signedIn = Boolean(username);
+  if (username !== previous.username || balance?.gift_seconds !== previous.balance?.gift_seconds
+    || balance?.paid_seconds !== previous.balance?.paid_seconds) {
+    quotaUsage = {};
+    const check = ++quotaUsageCheck;
+    if (signedIn && balance) void refreshQuotaUsage(check);
+  }
   $('campus-signed-in').hidden = !signedIn;
   $('campus-ledger').hidden = !signedIn;
   $('interview-end').hidden = !interview;
@@ -176,10 +225,9 @@ function showBusiness(value) {
   const charged = settlement ? '本场扣时 ' + durationText(settlement.charged_seconds) : '';
   $('campus-settlement').textContent = charged;
   $('campus-settlement').hidden = !settlement;
-  const total = balance ? '余额 ' + durationText(balance.gift_seconds + balance.paid_seconds) : '';
-  $('campus-status').textContent = signedIn
-    ? [username, interview && !endPending ? '面试进行中' : charged, total].filter(Boolean).join(' · ')
-    : '未登录';
+  const sessionStatus = interview && !endPending ? '面试进行中' : charged;
+  $('campus-status').textContent = sessionStatus;
+  $('campus-status').hidden = !sessionStatus;
   if (hadInterview && !interview && captureSource !== 'selftest') void stopCapture('interview-ended');
   showWorkspaceStatus();
   if (wasSignedIn && !signedIn) openCampusAccess();
@@ -728,9 +776,6 @@ privacyToggle.onchange = async () => {
   try { privacyToggle.checked = await window.workbench.setWindowPrivacy(enabled); }
   catch (error) { privacyToggle.checked = !enabled; toast(`窗口隐私切换失败：${error.message}`); }
   finally { privacyToggle.disabled = false; }
-};
-$('campus-account').onclick = () => {
-  if (showView('entitlements')) return loadLedger();
 };
 $('campus-form').onsubmit = event => { event.preventDefault(); return loginAccount(); };
 $('campus-register').onclick = () => setCampusRegistration(!registering);

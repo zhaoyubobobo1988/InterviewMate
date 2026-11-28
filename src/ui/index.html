@@ -12,6 +12,7 @@
   <script src="renderer.js" defer></script>
 </head>
 <body>
+  <div id="window-drag-region" class="window-drag-region" aria-hidden="true"></div>
   <main id="campus-access" class="campus-access" aria-labelledby="campus-access-title">
     <figure class="campus-art">
       <!-- Artwork from the supplied library, Rawpixel image 2694518. -->
@@ -48,7 +49,11 @@
   </main>
   <aside id="sidebar" class="sidebar" hidden>
     <div class="sidebar-header">
-      <div class="brand"><span class="brand-mark" aria-hidden="true">✳</span><div><strong>面试助理</strong><small>听见问题，练好回答</small></div></div>
+      <div class="sidebar-brand">
+        <span class="sidebar-brand-mark" aria-hidden="true">✳</span>
+        <span class="sidebar-wordmark">Interview<span>Mate</span></span>
+      </div>
+      <span class="sidebar-monogram" aria-hidden="true">IM</span>
       <button id="sidebar-toggle" class="sidebar-toggle" type="button" aria-controls="sidebar" aria-expanded="true" aria-label="收起左侧导航" title="收起左侧导航"></button>
     </div>
     <nav aria-label="主导航">
@@ -65,18 +70,44 @@
         <span class="nav-label">额度管理</span>
       </button>
     </nav>
-    <div class="sidebar-bottom"><span class="local-dot"></span> 本地运行 <span id="version">v0.1.0</span></div>
+    <div class="sidebar-footer">
+      <div id="sidebar-account" class="sidebar-account" hidden>
+        <span id="sidebar-avatar" class="sidebar-avatar" aria-hidden="true"></span>
+        <span class="sidebar-identity">
+          <strong id="sidebar-username"></strong>
+          <span>可用时长</span>
+        </span>
+        <button id="sidebar-quota-trigger" class="sidebar-quota-trigger" type="button"
+          interestfor="sidebar-quota-popover" popovertarget="sidebar-quota-popover" popovertargetaction="show">
+          <span id="sidebar-quota" class="sidebar-quota" aria-hidden="true"></span>
+        </button>
+      </div>
+      <section id="sidebar-quota-popover" class="quota-popover" popover="hint" aria-labelledby="quota-popover-title">
+        <header class="quota-popover-header">
+          <h2 id="quota-popover-title">可用时长</h2>
+          <strong id="quota-popover-total">—</strong>
+        </header>
+        <dl class="quota-popover-breakdown">
+          <div><dt>累计已用</dt><dd id="quota-popover-used">—</dd></div>
+          <div><dt>赠送时长</dt><dd id="quota-popover-gift">—</dd></div>
+          <div><dt>付费时长</dt><dd id="quota-popover-paid">—</dd></div>
+        </dl>
+        <button id="quota-popover-details" class="button quiet quota-popover-details" data-view="entitlements" type="button">
+          查看额度明细 <span aria-hidden="true">›</span>
+        </button>
+      </section>
+      <div class="sidebar-bottom"><span class="local-dot"></span> 本地运行 <span id="version">v0.1.0</span></div>
+    </div>
   </aside>
   <main id="workbench-main" hidden>
     <section id="workspace" class="view" aria-label="面试工作台" hidden>
       <div id="workspace-overview" class="connection-strip">
-        <span role="status"><i id="asr-dot"></i>InterviewMate 服务 <strong id="asr-status">待检查</strong></span>
+        <span role="status"><i id="asr-dot"></i><span id="workspace-service-label">InterviewMate 服务</span> <strong id="asr-status">待检查</strong></span>
         <span id="connection-note" class="connection-note" hidden></span>
         <label class="button secondary" title="让支持的截屏、录屏和屏幕共享跳过此窗口"><input id="window-privacy" type="checkbox" disabled>窗口隐私</label>
       </div>
       <section class="campus-bar" aria-label="校内账号与场次">
-        <button id="campus-account" class="button secondary" type="button">账号与余额</button>
-        <span id="campus-status" role="status">未登录</span>
+        <span id="campus-status" role="status" hidden></span>
         <span id="interview-notice" class="status-pill" role="status" hidden></span>
         <button id="interview-end" class="button secondary" type="button" hidden>结束面试</button>
       </section>

@@ -12,6 +12,19 @@ async function runInterview() {
   const login = await api.loginAccount({ username: '演示', password: 'demo-pass' });
   if (login.error) throw new Error(login.error.message);
   await restoreCampusAccess();
+  const accountShortcut = document.getElementById('sidebar-quota-trigger');
+  const quotaPopover = document.getElementById('sidebar-quota-popover');
+  const [wordmarkFont] = await document.fonts.load('24px Aubrey', 'InterviewMate');
+  const sidebarReady = accountShortcut.getClientRects().length > 0 && document.getElementById('sidebar-username').textContent === '演示'
+    && accountShortcut.interestForElement === quotaPopover && wordmarkFont?.status === 'loaded'
+    && document.getElementById('sidebar-quota').textContent.trim() === '' && !quotaPopover.matches(':popover-open');
+  accountShortcut.click();
+  const sidebarOverview = quotaPopover.matches(':popover-open') && !document.getElementById('workspace').hidden
+    && document.getElementById('quota-popover-total').textContent === '5 分 0 秒'
+    && document.getElementById('quota-popover-gift').textContent === '5 分 0 秒'
+    && document.getElementById('quota-popover-paid').textContent === '0 秒';
+  document.getElementById('quota-popover-details').click();
+  const sidebarLedger = !document.getElementById('entitlements').hidden && !quotaPopover.matches(':popover-open');
   await document.querySelector('[data-view="skills"]').onclick();
   const skillsForm = document.getElementById('skills-form');
   const hotwords = document.getElementById('asr-hotwords');
@@ -57,12 +70,14 @@ async function runInterview() {
   await document.getElementById('interview-end').onclick();
   const result = (await api.getConfig()).business;
   const captureReset = !startButton.disabled && startLabel.textContent === '开始面试';
+  const settledOverview = document.getElementById('quota-popover-total').textContent;
   const ledger = await api.listLedger(0);
   const { entries } = await api.listInterviewRecords();
   const history = entries[0];
   const wav = await api.getInterviewAudio(history.id, id);
-  return { locked, baseUrl, demoLabeled, managedConnection, savedPreferences, login, workspaceReady, hasHome,
-    hasOldKey, ready, captureStarted, started, transcription, deltas, result, captureReset, ledger, history, wavSize: wav.byteLength };
+  return { locked, baseUrl, demoLabeled, managedConnection, savedPreferences, login, sidebarReady, sidebarOverview,
+    sidebarLedger, workspaceReady, hasHome, hasOldKey, ready, captureStarted, started, transcription, deltas, result, captureReset,
+    settledOverview, ledger, history, wavSize: wav.byteLength };
 }
 
 app.once('browser-window-created', (_event, window) => {
@@ -76,6 +91,9 @@ app.once('browser-window-created', (_event, window) => {
       assert.equal(result.demoLabeled, true);
       assert.equal(result.managedConnection, true);
       assert.equal(result.savedPreferences, true);
+      assert.equal(result.sidebarReady, true);
+      assert.equal(result.sidebarOverview, true);
+      assert.equal(result.sidebarLedger, true);
       assert.equal(result.hasOldKey, false);
       assert.equal(result.login.business.balance.gift_seconds, 300);
       assert.equal(result.workspaceReady, true);
@@ -88,6 +106,7 @@ app.once('browser-window-created', (_event, window) => {
       assert.equal(result.result.settlement.charged_seconds, 2);
       assert.equal(result.result.balance.gift_seconds, 298);
       assert.equal(result.captureReset, true);
+      assert.equal(result.settledOverview, '4 分 58 秒');
       assert.equal(result.ledger.entries[0].entry_kind, 'usage');
       assert.equal(result.history.chargedSeconds, 2);
       assert.match(result.history.questions[0].answer, /项目目标/);
@@ -108,12 +127,14 @@ app.once('browser-window-created', (_event, window) => {
           return {
             startDisabled: start.getClientRects().length > 0 && start.disabled,
             notice: notice.hidden ? '' : notice.textContent,
+            sidebarTime: document.getElementById('quota-popover-total').textContent,
           };
         })
       `);
       assert.equal(zeroBalance.startDisabled, true);
       assert.match(zeroBalance.notice, /没有可用时长/);
-      console.log('PASS: 本机 HTTPS 登录、预设连接、热词与回答风格保存、一键开场、转写、回答及结算。');
+      assert.equal(zeroBalance.sidebarTime, '0 秒');
+      console.log('PASS: 本机 HTTPS 登录、额度小窗与明细、偏好保存、一键开场、转写、回答及结算。');
       app.quit();
     } catch (error) {
       console.error(error);

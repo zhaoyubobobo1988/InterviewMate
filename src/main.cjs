@@ -4,7 +4,7 @@ const path = require('node:path');
 const fs = require('node:fs/promises');
 const { pathToFileURL } = require('node:url');
 const { performance } = require('node:perf_hooks');
-const { release } = require('node:os');
+const { platform, release } = require('node:os');
 const { MAX_AUDIO_BYTES, DEFAULT_CONFIG, ANSWER_SKILLS, resolveSystemPrompt, validateConfig, loadConfig, saveConfig, hasServiceConfig, publicConfig, headers, transcribeResult, pcmToWav } = require('./core.cjs');
 const { KnowledgeStore } = require('./knowledge.cjs');
 const { ServerAnswers } = require('./server-answers.cjs');
@@ -24,6 +24,7 @@ const SERVICE_REQUIRED = '请检查校内服务地址和转写模型配置';
 const assets = new Set([
   'index.html', 'styles.css', 'artwork.css', 'renderer.js', 'audio.js', 'pcm-worklet.js', 'knowledge.js',
   'mucha-login-background.jpg', 'mucha-season-wordmarks.png',
+  'fonts/Aubrey-Regular.ttf',
   'art/mucha-20950262.webp',
   'art/mucha-8314370.webp',
   'art/mucha-20950315.webp',
@@ -431,6 +432,10 @@ app.whenReady().then(async () => {
     width: 1380, height: 900, minWidth: 940, minHeight: 660,
     title: demoMode ? 'InterviewMate · 本机 HTTPS 演示' : 'InterviewMate · 面试助理',
     backgroundColor: '#faf9f5', show: false,
+    ...(platform() === 'win32' && {
+      titleBarStyle: 'hidden',
+      titleBarOverlay: { color: '#00000000', symbolColor: '#4e4235', height: 28 },
+    }),
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));

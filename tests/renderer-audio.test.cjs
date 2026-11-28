@@ -10,8 +10,9 @@ async function workspace(workbench = {}) {
   const elements = new Map();
   function element(tagName = '') {
     return {
-      tagName, attributes: {}, style: {}, children: [], checked: false,
+      tagName, attributes: {}, style: { setProperty(name, value) { this[name] = value; } }, children: [], checked: false,
       focus() {},
+      hidePopover() {},
       setAttribute(name, value) { this.attributes[name] = value; },
       classList: { add() {}, remove() {}, toggle() {} },
       append(...children) { this.children.push(...children); },
@@ -21,7 +22,8 @@ async function workspace(workbench = {}) {
     };
   }
   const context = {
-    window: { workbench: { onAnswer() {}, onBusinessState() {}, restoreAccount: () => new Promise(() => {}), ...workbench } },
+    window: { workbench: { onAnswer() {}, onBusinessState() {}, restoreAccount: () => new Promise(() => {}),
+      listLedger: async () => ({ entries: [] }), ...workbench } },
     document: {
       getElementById(id) { if (!elements.has(id)) elements.set(id, element()); return elements.get(id); },
       querySelectorAll: () => [], createElement: element,
@@ -77,6 +79,24 @@ test('工作台按钮独立于自动提问：预先开启、采音中提交、�
   assert.equal(elements.get('long-audio').attributes['aria-pressed'], 'false');
   assert.equal(elements.get('capture-label').textContent, '继续采音');
   assert.equal(elements.get('segmentation-mode').textContent, '按停顿分句');
+});
+
+test('额度圆环按完整流水中的累计扣时显示剩余比例', async () => {
+  const offsets = [];
+  const { context, elements } = await workspace({
+    async listLedger(offset) {
+      offsets.push(offset);
+      return { entries: offset === 0
+        ? [{ entry_kind: 'usage', gift_delta_seconds: -5, paid_delta_seconds: -5 }, ...Array(49).fill({ entry_kind: 'gift' })]
+        : [{ entry_kind: 'usage', gift_delta_seconds: -20, paid_delta_seconds: 0 }] };
+    },
+  });
+  vm.runInContext("showBusiness({ username: 'student', balance: { gift_seconds: 40, paid_seconds: 30 } });", context);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(offsets, [0, 50]);
+  assert.equal(elements.get('sidebar-quota').style['--remaining-share'], '70%');
+  assert.equal(elements.get('quota-popover-used').textContent, '30 秒');
+  assert.equal(elements.get('quota-popover-total').textContent, '1 分 10 秒');
 });
 
 test('一键开场先检查两路音源，拒绝开场时关闭已打开的设备', async () => {
