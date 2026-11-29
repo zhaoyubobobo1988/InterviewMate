@@ -11,9 +11,11 @@ async function workspace(workbench = {}) {
   const scheduledIntervals = [];
   function element(tagName = '') {
     return {
-      tagName, attributes: {}, style: { setProperty(name, value) { this[name] = value; } }, children: [], checked: false,
+      tagName, attributes: {}, dataset: {}, style: { setProperty(name, value) { this[name] = value; } }, children: [], checked: false,
       focus() {},
       hidePopover() {},
+      pause() {},
+      removeAttribute(name) { delete this.attributes[name]; },
       setAttribute(name, value) { this.attributes[name] = value; },
       classList: { add() {}, remove() {}, toggle() {} },
       append(...children) { this.children.push(...children); },
@@ -29,7 +31,7 @@ async function workspace(workbench = {}) {
       getElementById(id) { if (!elements.has(id)) elements.set(id, element()); return elements.get(id); },
       querySelectorAll: () => [], createElement: element,
     },
-    Int16Array, Math, performance, clearTimeout, setTimeout: (...args) => setTimeout(...args).unref(), crypto: { randomUUID },
+    Int16Array, Math, URL, Blob, performance, clearTimeout, setTimeout: (...args) => setTimeout(...args).unref(), crypto: { randomUUID },
     setInterval: callback => scheduledIntervals.push(callback),
   };
   vm.createContext(context);
@@ -134,6 +136,49 @@ test('管理员赠送后同一登录自动刷新额度、流水和开场按钮',
   assert.equal(balanceReads, 2);
 });
 
+test('掉线时仍能复盘本机记录，重新验证后恢复在线功能', async () => {
+  const signedIn = { username: 'student', balance: { gift_seconds: 60, paid_seconds: 0 } };
+  const record = { id: 'scene', startedAt: 0, chargedSeconds: 10, questions: [{ id: 'one', text: '请介绍项目', answer: '回答内容', hasAudio: true }] };
+  let entries = [record], onBusiness, available = false, healthChecks = 0, played = false;
+  const { context, elements } = await workspace({
+    onBusinessState(callback) { onBusiness = callback; },
+    async refreshBalance() {
+      onBusiness({ ...signedIn, balanceRefreshFailed: !available });
+      if (!available) throw new Error('网络暂不可用');
+    },
+    async getServiceStatus() { healthChecks++; return { asr: true, answer: true }; },
+    async startInterview() { assert.fail('断线期间不应开场'); },
+    async listInterviewRecords() { return { entries, storageBytes: 120 }; },
+    async getInterviewAudio(id, questionId) { assert.deepEqual([id, questionId], ['scene', 'one']); return new Uint8Array(120); },
+    async exportInterviewRecord(id) { assert.equal(id, 'scene'); return '面试记录.zip'; },
+    async removeInterviewRecord(id) { assert.equal(id, 'scene'); entries = []; return true; },
+  });
+  context.document.getElementById('history-audio').play = async () => { played = true; };
+  vm.runInContext('workspaceServices = { asr: true, answer: true }', context);
+  onBusiness(signedIn);
+  await context.window.onoffline();
+  assert.equal(elements.get('capture').disabled, true);
+  assert.match(elements.get('interview-notice').textContent, /正在重连/);
+  assert.equal(elements.get('kb-server-fields').disabled, true);
+  await elements.get('capture').onclick();
+
+  assert.equal(vm.runInContext("showView('interview-history')", context), true);
+  await vm.runInContext('openInterviewHistory()', context);
+  assert.equal(elements.get('history-question').textContent, '请介绍项目');
+  await elements.get('history-play').onclick();
+  assert.equal(played, true);
+  await elements.get('history-export').onclick();
+  assert.match(elements.get('toast').textContent, /已导出/);
+  await elements.get('history-remove').onclick();
+  assert.equal(elements.get('history-list').children.length, 0);
+
+  available = true;
+  await context.window.ononline();
+  assert.equal(healthChecks, 1);
+  assert.equal(elements.get('capture').disabled, false);
+  assert.equal(elements.get('kb-server-fields').disabled, false);
+});
+
 test('一键开场先检查两路音源，拒绝开场时关闭已打开的设备', async () => {
   const setup = async fail => {
     const opened = [], closed = [];
@@ -143,7 +188,7 @@ test('一键开场先检查两路音源，拒绝开场时关闭已打开的设�
         assert.deepEqual(opened, [['system', false], ['microphone', false]]);
         assert.equal(elements.get('capture').disabled, true);
         starts++;
-        return { username: 'student', interview: { interview_session_id: 'session' } };
+        return { username: 'student', interview: { interview_session_id: 'session', elapsed_seconds: 0 } };
       },
     });
     context.window.AudioCapture = class extends context.window.AudioCapture {
@@ -166,6 +211,9 @@ test('一键开场先检查两路音源，拒绝开场时关闭已打开的设�
       assert.equal(elements.get('capture-label').textContent, '暂停采音');
       assert.equal(elements.get('workbench-main').hidden, false);
       assert.equal(elements.get('workspace-overview').hidden, true);
+      assert.equal(elements.get('campus-status').textContent, '本场已用 0 秒');
+      vm.runInContext('showBusiness({ ...business, interview: { ...business.interview, elapsed_seconds: 65 } })', context);
+      assert.equal(elements.get('campus-status').textContent, '本场已用 1 分 5 秒');
     }
   };
   await setup(true);

@@ -347,8 +347,9 @@ app.whenReady().then(async () => {
   }));
   handle('server-knowledge:toggle', async enabled => {
     if (typeof enabled !== 'boolean') throw new Error('知识库开关无效');
+    const provider = business.provider(config.asr);
     if (enabled) {
-      const { documents } = await serverDocuments(business.provider(config.asr));
+      const { documents } = await serverDocuments(provider);
       if (!documents.length || documents.some(document => document.index_status !== 'ready')) {
         throw new Error('请等所有资料处理就绪，再开启服务端知识库');
       }

@@ -64,6 +64,16 @@ test('校内会话重启后重新验证，连接失败保留，明确失效或�
   await session().login(endpoint, credentials);
   const restored = session();
   assert.equal((await restored.restore(endpoint)).balance.gift_seconds, 60);
+  balanceStatus = 503;
+  await assert.rejects(restored.refreshBalance(), { code: 'temporarily_unavailable' });
+  assert.equal(restored.state().username, credentials.username);
+  assert.equal(restored.state().balanceRefreshFailed, true);
+  await assert.rejects(restored.start(), /暂时无法验证在线授权/);
+  await assert.rejects(restored.ledger(0), /暂时无法验证在线授权/);
+  assert.throws(() => restored.provider({ baseUrl: endpoint }), /暂时无法验证在线授权/);
+  balanceStatus = 200;
+  assert.equal((await restored.refreshBalance()).balanceRefreshFailed, false);
+  assert.equal(restored.provider({ baseUrl: endpoint }).apiKey, token);
   await restored.logout();
   await assert.rejects(fs.access(file), { code: 'ENOENT' });
 });

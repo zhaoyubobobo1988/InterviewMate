@@ -171,13 +171,16 @@
       <p class="kb-privacy">本机资料在本机解析并保存。使用本机知识库回答时，已启用的片段同步至 InterviewMate 服务。</p>
       <section class="kb-search-panel" aria-labelledby="kb-server-title">
         <div><h2 id="kb-server-title">服务端个人知识库</h2><p class="field-note">支持 PDF、DOCX 和 Markdown，单文件不超过 15 MiB。资料就绪后才会参与检索。</p></div>
-        <div class="kb-settings">
-          <label><input id="kb-server-enabled" type="checkbox">回答时使用服务端资料</label>
-          <label>资料类别 <select id="kb-server-kind"><option value="reference">学习笔记或参考资料</option><option value="experience">本人项目或简历</option></select></label>
-          <button id="kb-server-upload" class="button secondary" type="button">上传资料</button>
-          <button id="kb-server-refresh" class="button quiet" type="button">刷新状态</button>
-        </div>
-        <p id="kb-server-status" class="field-note" role="status"></p><ul id="kb-server-documents"></ul>
+        <fieldset id="kb-server-fields" aria-labelledby="kb-server-title">
+          <div class="kb-settings">
+            <label><input id="kb-server-enabled" type="checkbox">回答时使用服务端资料</label>
+            <label>资料类别 <select id="kb-server-kind"><option value="reference">学习笔记或参考资料</option><option value="experience">本人项目或简历</option></select></label>
+            <button id="kb-server-upload" class="button secondary" type="button">上传资料</button>
+            <button id="kb-server-refresh" class="button quiet" type="button">刷新状态</button>
+          </div>
+          <p id="kb-server-status" class="field-note" role="status"></p><ul id="kb-server-documents"></ul>
+        </fieldset>
+        <p id="kb-server-offline" class="field-note" role="status" hidden>正在重新验证在线授权。</p>
       </section>
       <div class="kb-layout"><aside class="kb-collections"><h2>我的知识库 <span id="kb-count">0</span></h2><div id="kb-collection-list"></div></aside><section class="kb-content"><div class="kb-content-header"><div><h2 id="kb-name">从一份资料开始</h2><p id="kb-summary" class="field-note">直接导入文件，不用先建库。</p></div><div class="kb-actions"><button id="kb-rename" class="button quiet" type="button">重命名</button><button id="kb-remove" class="button quiet danger-text" type="button">删除知识库</button></div></div><div class="kb-document-toolbar"><button id="kb-import" class="button primary" type="button">导入第一份资料 ↗</button><button id="kb-note" class="button secondary" type="button">＋ 写一条资料</button><span>PDF · DOCX · Markdown · TXT，单文件 ≤ 20 MB</span></div><p id="kb-import-status" class="field-note" role="status"></p><div id="kb-documents" class="kb-documents"></div><p class="field-note">勾选的资料才参与检索。导入后可编辑提取的正文；扫描 PDF 请先做 OCR。</p></section></div>
       <section class="kb-search-panel"><div><h2>试搜一个问题</h2><p class="field-note">按关键词匹配已启用的资料，先看看 AI 会拿到哪些片段。这里不会调用回答模型。</p></div><form id="kb-search-form" class="kb-search-form"><label class="sr-only" for="kb-query">知识库检索问题</label><input id="kb-query" placeholder="例如：我的项目为什么选择 Redis？" maxlength="20000" required><button class="button secondary" type="submit">检索资料</button></form><div id="kb-search-results"></div></section>

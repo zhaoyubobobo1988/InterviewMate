@@ -392,6 +392,8 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent); }
 .kb-document-info strong { display: block; font-size: 12px; font-weight: 500; color: #68583f; overflow-wrap: anywhere; }
 .kb-document-info small { display: block; font-size: 9px; color: #a89578; margin-top: 7px; }
 .kb-search-panel { margin-top: 25px; border-top: 1px solid var(--border); padding-top: 24px; }
+#kb-server-fields { min-width: 0; margin: 0; padding: 0; border: 0; }
+#kb-server-fields:disabled :is(#kb-server-status, #kb-server-documents) { display: none; }
 .kb-search-form { display: flex; gap: 10px; margin-top: 15px; }
 .kb-search-form input { flex: 1; min-width: 0; padding: 11px 13px; border: 1px solid #ded5c6; border-radius: 7px; background: var(--surface); color: #5e4d36; font-size: 12px; }
 .kb-search-form input::placeholder { color: #b1a18a; }

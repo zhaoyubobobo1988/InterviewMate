@@ -167,6 +167,7 @@ class BusinessSession {
 
   async ledger(offset) {
     if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('无效的额度记录页码');
+    this.requireOnlineAccess();
     return this.call('/account/ledger?offset=' + offset);
   }
 
@@ -189,9 +190,14 @@ class BusinessSession {
     if (this.account && this.account.baseUrl !== baseUrl) throw new Error('请先退出当前账号，再更换服务地址');
   }
 
+  requireOnlineAccess() {
+    if (this.balanceRefreshFailed) throw new Error('暂时无法验证在线授权，请检查校内网络或 VPN');
+  }
+
   provider(service, requireInterview = false) {
     if (!this.account) return service;
     this.assertSameEndpoint(service.baseUrl);
+    this.requireOnlineAccess();
     if (requireInterview && !this.interview) throw new Error('请先开始面试');
     if (requireInterview && this.endPending) throw new Error('正在确认本场结算');
     return { ...service, apiKey: this.account.token, interviewId: this.interview?.interview_session_id };
@@ -199,6 +205,7 @@ class BusinessSession {
 
   async start() {
     if (this.interview) return this.state();
+    this.requireOnlineAccess();
     this.startId ??= randomUUID();
     const view = await this.call('/interviews/start', {
       method: 'POST', body: { start_request_id: this.startId },
