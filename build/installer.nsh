@@ -1,4 +1,4 @@
-!macro customUnInstall
+﻿!macro customUnInstall
   ${ifNot} ${isUpdated}
     # One-click uninstall enters silent mode after its confirmation. Check the original /S flag.
     ClearErrors
