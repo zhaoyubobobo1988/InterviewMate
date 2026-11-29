@@ -1,0 +1,135 @@
+const { DatabaseSync } = require('node:sqlite');
+
+const SCHEMA_VERSION = 1;
+const SCHEMA = `
+  CREATE TABLE interviews (
+    id TEXT PRIMARY KEY NOT NULL,
+    started_at TEXT NOT NULL,
+    ended_at TEXT,
+    elapsed_seconds INTEGER,
+    charged_seconds INTEGER
+  ) STRICT;
+  CREATE INDEX interviews_started_at ON interviews (started_at DESC);
+
+  CREATE TABLE questions (
+    row_id INTEGER PRIMARY KEY,
+    interview_id TEXT NOT NULL REFERENCES interviews (id) ON DELETE CASCADE,
+    id TEXT NOT NULL,
+    question TEXT,
+    transcript TEXT,
+    answer TEXT,
+    status TEXT CHECK (status IN ('done', 'error', 'cancelled')),
+    audio_path TEXT,
+    audio_recorded_at TEXT,
+    audio_bytes INTEGER CHECK (audio_bytes >= 0),
+    UNIQUE (interview_id, id)
+  ) STRICT;
+`;
+
+function interviewView(row) {
+  return {
+    id: row.id, startedAt: row.started_at, endedAt: row.ended_at ?? undefined,
+    elapsedSeconds: row.elapsed_seconds ?? undefined, chargedSeconds: row.charged_seconds ?? undefined,
+  };
+}
+
+class InterviewRecordDatabase {
+  constructor(file, { initialize = false } = {}) {
+    this.db = new DatabaseSync(file, { enableForeignKeyConstraints: true });
+    try {
+      if (initialize) this.transaction(() => {
+        this.db.exec(SCHEMA);
+        this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+      });
+      if (this.db.prepare('PRAGMA user_version').get().user_version !== SCHEMA_VERSION) {
+        throw new Error('本机面试记录数据库版本不受支持');
+      }
+    } catch (error) {
+      this.close();
+      throw error;
+    }
+  }
+
+  close() { this.db.close(); }
+
+  transaction(work) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = work();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  begin(id, startedAt) {
+    return this.db.prepare(`
+      INSERT INTO interviews (id, started_at) VALUES (?, ?)
+      ON CONFLICT (id) DO NOTHING
+    `).run(id, startedAt).changes !== 0;
+  }
+
+  finish(id, { endedAt, elapsedSeconds, chargedSeconds }) {
+    return this.db.prepare(`
+      UPDATE interviews SET ended_at = ?, elapsed_seconds = ?, charged_seconds = ? WHERE id = ?
+    `).run(endedAt ?? null, elapsedSeconds ?? null, chargedSeconds ?? null, id).changes !== 0;
+  }
+
+  saveQuestion(interviewId, { id, text, transcript, answer, status }, audio) {
+    return this.db.prepare(`
+      INSERT INTO questions (interview_id, id, question, transcript, answer, status, audio_path, audio_recorded_at, audio_bytes)
+      SELECT id, ?, ?, ?, ?, ?, ?, ?, ? FROM interviews WHERE id = ?
+      ON CONFLICT (interview_id, id) DO UPDATE SET
+        question = coalesce(excluded.question, question),
+        transcript = coalesce(excluded.transcript, transcript),
+        answer = coalesce(excluded.answer, answer),
+        status = coalesce(excluded.status, status),
+        audio_path = coalesce(excluded.audio_path, audio_path),
+        audio_recorded_at = coalesce(excluded.audio_recorded_at, audio_recorded_at),
+        audio_bytes = coalesce(excluded.audio_bytes, audio_bytes)
+    `).run(id, text ?? null, transcript ?? null, answer ?? null, status ?? null,
+      audio?.path ?? null, audio?.recordedAt ?? null, audio?.bytes ?? null, interviewId).changes !== 0;
+  }
+
+  list() {
+    return this.db.prepare(`
+      SELECT i.*, (SELECT count(*) FROM questions WHERE interview_id = i.id) AS question_count
+      FROM interviews i ORDER BY started_at DESC, rowid DESC
+    `).all().map(row => ({ ...interviewView(row), questionCount: row.question_count }));
+  }
+
+  get(id) {
+    const interview = this.db.prepare('SELECT * FROM interviews WHERE id = ?').get(id);
+    if (!interview) throw new Error('找不到该面试记录');
+    const questions = this.db.prepare(`
+      SELECT * FROM questions WHERE interview_id = ? ORDER BY row_id
+    `).all(id).map(row => ({
+      id: row.id, text: row.question ?? row.transcript ?? undefined,
+      transcript: row.transcript ?? undefined, answer: row.answer ?? undefined, status: row.status ?? undefined,
+      audioPath: row.audio_path, audioRecordedAt: row.audio_recorded_at, audioBytes: row.audio_bytes,
+    }));
+    return { ...interviewView(interview), questions };
+  }
+
+  audioPath(interviewId, questionId) {
+    return this.db.prepare('SELECT audio_path FROM questions WHERE interview_id = ? AND id = ?')
+      .get(interviewId, questionId)?.audio_path;
+  }
+
+  audioPaths() {
+    return new Set(this.db.prepare('SELECT audio_path FROM questions WHERE audio_path IS NOT NULL')
+      .all().map(row => row.audio_path));
+  }
+
+  remove(id) {
+    return this.transaction(() => {
+      const files = this.db.prepare('SELECT id, audio_path FROM questions WHERE interview_id = ? AND audio_path IS NOT NULL').all(id);
+      if (this.db.prepare('DELETE FROM interviews WHERE id = ?').run(id).changes === 0) return null;
+      return files;
+    });
+  }
+}
+
+module.exports = { InterviewRecordDatabase };

@@ -249,6 +249,7 @@ test('主进程分别提交转写和回答，按题停止一条回答', { timeou
     const requestBody = await body(req);
     const fixture = {
       '/v1/account/login': { token: 'ims_answers_test' },
+      '/v1/account/me': { user_id: '00000000-0000-4000-8000-000000000002', created_at: '2026-01-01T00:00:00Z' },
       '/v1/account/balance': { gift_seconds: 600, paid_seconds: 0 },
       '/v1/interviews/start': { interview_session_id: 'answer-interview', last_heartbeat_seq: 0 },
       '/v1/interviews/answer-interview/end': { interview_session_id: 'answer-interview', ended_at: '2026-11-27T00:01:00Z', charged_seconds: 60 },
@@ -286,16 +287,27 @@ test('主进程分别提交转写和回答，按题停止一条回答', { timeou
   });
   const config = { ...core.DEFAULT_CONFIG, asr: provider };
   await core.saveConfig(path.join(root, 'local-data/config.local.json'), config);
-  const handlers = new Map(), events = []; let ready, window, cancelled, reloads = 0;
+  const handlers = new Map(), events = []; let ready, window, cancelled, completed, reloads = 0;
   const stopped = new Promise(resolve => { cancelled = resolve; });
+  const answered = new Promise(resolve => { completed = resolve; });
   class Window {
-    constructor() { window = this; this.webContents = { setWindowOpenHandler() {}, on() {}, reload() { reloads++; }, send(_channel, event) { events.push(event); if (event.type === 'cancelled') cancelled(); } }; }
+    constructor() {
+      window = this;
+      this.webContents = {
+        setWindowOpenHandler() {}, on() {}, reload() { reloads++; },
+        send(_channel, event) {
+          events.push(event);
+          if (event.type === 'cancelled') cancelled();
+          if (event.type === 'done') completed();
+        },
+      };
+    }
     once() {} on() {} isDestroyed() { return false; } isContentProtected() { return false; }
     getOpacity() { return 1; }
     async loadURL() {}
   }
   const electron = {
-    app: { setName() {}, setPath() {}, on() {}, quit() {}, getVersion: () => 'test', whenReady: () => ({ then(action) { ready = Promise.resolve().then(action); return ready; } }) },
+    app: { setName() {}, setPath() {}, requestSingleInstanceLock: () => true, on() {}, quit() {}, getVersion: () => 'test', whenReady: () => ({ then(action) { ready = Promise.resolve().then(action); return ready; } }) },
     BrowserWindow: Window, ipcMain: { handle: (name, callback) => handlers.set(name, callback) }, protocol: { registerSchemesAsPrivileged() {}, handle() {} },
     session: { defaultSession: { setPermissionCheckHandler() {}, setPermissionRequestHandler() {}, setDisplayMediaRequestHandler() {} } }, Menu: { setApplicationMenu() {} },
     safeStorage: { async encryptStringAsync() { return Buffer.from('encrypted test session'); } },
@@ -327,8 +339,11 @@ test('主进程分别提交转写和回答，按题停止一条回答', { timeou
   assert.deepEqual(events.filter(item => item.type === 'cancelled').map(item => item.id), ['one']);
   assert.equal(active.get('two').destroyed, false);
   active.get('two').end(sse({ type: 'done', question_id: 'two' }));
+  await answered;
   assert.equal((await handlers.get('config:get')(event)).config.asr.hasKey, true);
   await handlers.get('business:end')(event);
+  const history = await handlers.get('records:get')(event, 'answer-interview');
+  assert.deepEqual(history.questions.map(({ id, status }) => [id, status]), [['one', 'cancelled'], ['two', 'done']]);
   await handlers.get('business:logout')(event);
   assert.equal(reloads, 1);
   assert.equal(await handlers.get('connection:get')(event), provider.baseUrl);

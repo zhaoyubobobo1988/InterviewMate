@@ -28,6 +28,8 @@ contextBridge.exposeInMainWorld('workbench', {
   startInterview: () => ipcRenderer.invoke('business:start'),
   endInterview: () => ipcRenderer.invoke('business:end'),
   listInterviewRecords: () => ipcRenderer.invoke('records:list'),
+  getInterviewRecord: id => ipcRenderer.invoke('records:get', id),
+  onRecordWarning: callback => { ipcRenderer.on('records:warning', (_event, message) => callback(message)); },
   getInterviewAudio: (id, questionId) => ipcRenderer.invoke('records:audio', { id, questionId }),
   saveInterviewAudio: (id, questionId) => ipcRenderer.invoke('records:save-audio', { id, questionId }),
   exportInterviewRecord: id => ipcRenderer.invoke('records:export', id),

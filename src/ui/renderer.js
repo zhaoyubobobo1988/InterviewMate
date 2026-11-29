@@ -22,7 +22,7 @@ let answerSkills = [], customSystemPrompt = '';
 const automaticAnswers = new Map();
 const answerCards = new Map();
 let selectedAnswer;
-let historyRecord, historyQuestion, historyAudioUrl, historyRequest = 0;
+let historySession, historyRecord, historyQuestion, historyAudioUrl, historyRequest = 0;
 
 function updateStopButton() { $('stop-answer').disabled = !answering && !automaticAnswers.size; }
 
@@ -80,8 +80,10 @@ function buildSkillOptions() {
     footer.append(label, current); card.append(input, mark, name, description, footer); $('skill-options').append(card);
   }
 }
-function readyForRequests() {
-  return Boolean(business.username && business.interview && !business.endPending);
+function requestBlockReason() {
+  if (business.balanceRefreshFailed) return '正在重连';
+  if (!business.username || !business.interview) return '请先登录并开始面试';
+  return business.endPending ? '正在确认本场结算' : '';
 }
 function durationText(seconds) {
   const minutes = Math.floor(seconds / 60);
@@ -113,17 +115,17 @@ function showWorkspaceStatus() {
   const unavailable = workspaceServices ? [
     !workspaceServices.asr && '语音转写', !workspaceServices.answer && 'AI 回答',
   ].filter(Boolean) : [];
-  const healthy = Boolean(workspaceServices && !unavailable.length);
-  $('asr-status').textContent = !username ? '待登录' : !workspaceServices ? '正在检查…' : healthy ? '正常' : '异常';
+  const healthy = Boolean(!balanceRefreshFailed && workspaceServices && !unavailable.length);
+  $('asr-status').textContent = !username ? '待登录' : balanceRefreshFailed ? '授权待验证' : !workspaceServices ? '正在检查…' : healthy ? '正常' : '异常';
   $('asr-dot').classList.toggle('connected', Boolean(username && healthy));
   $('connection-note').textContent = unavailable.length ? `${unavailable.join('、')}暂不可用` : '';
-  $('connection-note').hidden = !unavailable.length;
-  const balanceNote = balanceRefreshFailed ? '暂时无法刷新时长余额。' : remaining === 0 ? '当前没有可用时长，请联系管理员领取。' : '';
+  $('connection-note').hidden = Boolean(balanceRefreshFailed || !unavailable.length);
+  const balanceNote = balanceRefreshFailed ? '正在重连，仍可在「面试记录」复盘本机记录。' : remaining === 0 ? '当前没有可用时长，请联系管理员领取。' : '';
   $('interview-notice').textContent = notice || balanceNote;
   $('interview-notice').hidden = !(notice || balanceNote);
   if (!captureBusy) {
     $('capture-label').textContent = interview ? '继续采音' : '开始面试';
-    const canCapture = interview ? !endPending : remaining > 0 && healthy;
+    const canCapture = !balanceRefreshFailed && (interview ? !endPending : remaining > 0 && healthy);
     $('capture').disabled = !(username && !businessBusy && !audioTesting && canCapture);
     $('source').disabled = !interview || Boolean(endPending);
     if (!interview) $('source').value = 'dual';
@@ -136,19 +138,22 @@ function refreshQuotaBalance() {
     .finally(() => { quotaRefresh = undefined; });
   return quotaRefresh;
 }
-async function openWorkspace(refreshBalance = true) {
-  const username = business.username;
-  if (!showView('workspace')) return;
+async function refreshWorkspaceServices() {
+  const { username, balanceRefreshFailed } = business;
+  if (!username || balanceRefreshFailed) return;
   const check = ++workspaceCheck;
   workspaceServices = undefined;
   showWorkspaceStatus();
-  const [services] = await Promise.allSettled([
-    window.workbench.getServiceStatus(),
-    refreshBalance && refreshQuotaBalance(),
-  ]);
+  let services;
+  try { services = await window.workbench.getServiceStatus(); }
+  catch { services = { asr: false, answer: false }; }
   if (check !== workspaceCheck || business.username !== username) return;
-  workspaceServices = services.status === 'fulfilled' ? services.value : { asr: false, answer: false };
+  workspaceServices = services;
   showWorkspaceStatus();
+}
+function openWorkspace(refreshBalance = true) {
+  if (!showView('workspace')) return;
+  return Promise.all([refreshWorkspaceServices(), refreshBalance && refreshQuotaBalance()]);
 }
 async function loadLedger(append = false) {
   const username = business.username;
@@ -211,7 +216,8 @@ function showBusiness(value) {
   business = value || {};
   const { username, balance, balanceRefreshFailed, interview, settlement, endPending } = business;
   const signedIn = Boolean(username);
-  if (username !== previous.username || balance?.gift_seconds !== previous.balance?.gift_seconds
+  const recovered = signedIn && previous.balanceRefreshFailed && !balanceRefreshFailed;
+  if (recovered || username !== previous.username || balance?.gift_seconds !== previous.balance?.gift_seconds
     || balance?.paid_seconds !== previous.balance?.paid_seconds) {
     quotaUsage = {};
     const check = ++quotaUsageCheck;
@@ -236,12 +242,25 @@ function showBusiness(value) {
   const charged = settlement ? '本场扣时 ' + durationText(settlement.charged_seconds) : '';
   $('campus-settlement').textContent = charged;
   $('campus-settlement').hidden = !settlement;
-  const sessionStatus = interview && !endPending ? '面试进行中' : charged;
+  const sessionStatus = interview && !endPending
+    ? (interview.elapsed_seconds == null ? '面试进行中' : '本场已用 ' + durationText(interview.elapsed_seconds))
+    : charged;
   $('campus-status').textContent = sessionStatus;
   $('campus-status').hidden = !sessionStatus;
+  $('kb-server-fields').disabled = Boolean(balanceRefreshFailed);
+  $('kb-server-offline').hidden = !balanceRefreshFailed;
   if (hadInterview && !interview && captureSource !== 'selftest') void stopCapture('interview-ended');
   showWorkspaceStatus();
-  if (wasSignedIn && !signedIn) openCampusAccess();
+  if (recovered) {
+    void refreshWorkspaceServices();
+    if ($('knowledge').hidden === false) void window.KnowledgeUI.refreshServerDocuments();
+  }
+  if (wasSignedIn && !signedIn) {
+    ++historyRequest;
+    clearHistorySelection();
+    $('history-list').replaceChildren();
+    openCampusAccess();
+  }
 }
 async function businessAction(action, onError = error => toast(error.message)) {
   if (businessBusy) return false;
@@ -416,17 +435,19 @@ function startAutomaticAnswer(id, result) {
 function newSegment(pcm, source = captureSource) {
   const card = transcriptCard(source, pcm.byteLength);
   const { item, text, status } = card;
-  if (source === 'selftest' || !readyForRequests()) {
+  const blocked = requestBlockReason();
+  if (source === 'selftest' || blocked) {
     text.textContent = source === 'selftest' ? '本地分帧与断句自检片段' : '已采集到音频片段';
-    status.textContent = source === 'selftest' ? '仅本地处理，未发送接口' : '语音识别未接入，片段未上传';
+    status.textContent = source === 'selftest' ? '仅本地处理，未发送接口' : blocked + '，片段未上传';
     return;
   }
   text.textContent = '等待识别…'; pendingTranscriptions++; queueStatus();
   const scene = business.interview.interview_session_id;
   const previous = transcriptionQueues.get(source) || Promise.resolve();
   const work = previous.then(async () => {
-    if (!readyForRequests() || business.interview.interview_session_id !== scene) {
-      status.textContent = '面试已结束，片段未上传'; pendingTranscriptions--; queueStatus();
+    const reason = requestBlockReason() || (business.interview.interview_session_id !== scene ? '原面试已结束' : '');
+    if (reason) {
+      status.textContent = reason + '，片段未上传'; pendingTranscriptions--; queueStatus();
       return;
     }
     status.textContent = '正在请求语音识别';
@@ -545,8 +566,9 @@ async function testAudioSource(source) {
   }
 }
 function enqueueQuestion(question, requestId, id) {
-  if (!readyForRequests()) { toast('请先登录并开始面试'); return; }
   if (answerCards.has(id)) { showAnswer(answerCards.get(id)); return; }
+  const blocked = requestBlockReason();
+  if (blocked) { toast(blocked); return; }
   if (questionQueue.some(entry => entry.id === id)) return;
   questionQueue.push({ question, requestId, id }); queueStatus(); runNextQuestion();
 }
@@ -693,52 +715,104 @@ function clearHistoryAudio() {
 function showHistoryQuestion(question) {
   clearHistoryAudio();
   historyQuestion = question;
-  $('history-question').textContent = question?.text || '本场暂无问题';
+  $('history-detail').scrollTop = 0;
+  $('history-question').textContent = question?.text || (question ? '录音片段' : '本场暂无问题');
   renderAnswerText($('history-answer'), question?.answer || (question ? '暂无回答' : ''));
   $('history-audio-actions').hidden = !question?.hasAudio;
-  for (const button of $('history-questions').children) button.setAttribute('aria-current', String(button.dataset.question === question?.id));
+  for (const button of historySession.questions.children) button.setAttribute('aria-current', String(button.dataset.question === question?.id));
 }
-function showHistoryRecord(record) {
-  historyRecord = record;
-  $('history-detail').hidden = !record;
-  $('history-questions').replaceChildren();
-  for (const button of $('history-list').children) button.setAttribute('aria-current', String(button.dataset.record === record?.id));
-  if (!record) { clearHistoryAudio(); return; }
-  $('history-title').textContent = new Date(record.startedAt).toLocaleString('zh-CN') + (record.chargedSeconds === undefined ? ' · 结算待确认' : ' · 扣时 ' + durationText(record.chargedSeconds));
-  $('history-remove').disabled = business.interview?.interview_session_id === record.id;
-  for (const question of record.questions) {
-    const button = document.createElement('button');
-    button.className = 'button secondary'; button.type = 'button'; button.dataset.question = question.id;
-    button.textContent = question.text || '录音片段';
-    button.onclick = () => showHistoryQuestion(question);
-    $('history-questions').append(button);
+function clearHistorySelection() {
+  if (historySession) {
+    historySession.toggle.setAttribute('aria-expanded', 'false');
+    historySession.questions.hidden = true;
+    historySession.questions.replaceChildren();
   }
-  showHistoryQuestion(record.questions[0]);
+  historySession = historyRecord = historyQuestion = undefined;
+  $('history-detail').hidden = true;
+  clearHistoryAudio();
+}
+async function toggleHistorySession(session, questionId) {
+  const check = ++historyRequest;
+  const wasExpanded = historySession === session;
+  clearHistorySelection();
+  if (wasExpanded) return;
+  historySession = session;
+  session.toggle.setAttribute('aria-expanded', 'true');
+  session.questions.hidden = false;
+  const status = document.createElement('p');
+  status.className = 'history-question-status';
+  status.setAttribute('role', 'status');
+  status.textContent = '正在读取本场问题…';
+  session.questions.replaceChildren(status);
+  try {
+    const record = await window.workbench.getInterviewRecord(session.id);
+    if (check !== historyRequest) return;
+    historyRecord = record;
+    $('history-title').textContent = new Date(record.startedAt).toLocaleString('zh-CN') + (record.chargedSeconds === undefined ? ' · 结算待确认' : ' · 扣时 ' + durationText(record.chargedSeconds));
+    $('history-session-id').textContent = record.id;
+    $('history-remove').disabled = business.interview?.interview_session_id === record.id;
+    session.questions.replaceChildren();
+    for (const question of record.questions) {
+      const button = document.createElement('button');
+      button.className = 'button quiet'; button.type = 'button'; button.dataset.question = question.id;
+      button.textContent = button.title = question.text || '录音片段';
+      button.onclick = () => showHistoryQuestion(question);
+      session.questions.append(button);
+    }
+    showHistoryQuestion(record.questions.find(question => question.id === questionId) || record.questions[0]);
+    $('history-detail').hidden = false;
+  } catch (error) { if (check === historyRequest) status.textContent = error.message; }
 }
 async function openInterviewHistory() {
+  const selectedId = historySession?.id, questionId = historyQuestion?.id;
   const check = ++historyRequest;
   const status = $('history-status'), list = $('history-list');
+  clearHistorySelection();
+  list.replaceChildren();
+  list.hidden = true;
+  $('history-space').hidden = true;
   status.textContent = '正在读取面试记录…';
   try {
-    const { entries, warning } = await window.workbench.listInterviewRecords();
+    const { entries, storageBytes, warning } = await window.workbench.listInterviewRecords();
     if (check !== historyRequest) return;
-    list.replaceChildren();
-    for (const record of entries) {
-      const button = document.createElement('button');
-      button.className = 'button secondary'; button.type = 'button'; button.dataset.record = record.id;
-      button.textContent = new Date(record.startedAt).toLocaleString('zh-CN') + ' · ' + record.questions.length + ' 题';
-      button.onclick = () => showHistoryRecord(record);
-      list.append(button);
+    let selected;
+    for (const [index, record] of entries.entries()) {
+      const group = document.createElement('div');
+      const questions = document.createElement('div');
+      questions.className = 'history-session-questions';
+      questions.id = `history-session-questions-${index}`;
+      questions.hidden = true;
+
+      const toggle = document.createElement('button');
+      toggle.className = 'history-session-toggle'; toggle.type = 'button';
+      toggle.setAttribute('aria-expanded', 'false');
+      toggle.setAttribute('aria-controls', questions.id);
+      const date = document.createElement('span');
+      date.textContent = new Date(record.startedAt).toLocaleString('zh-CN');
+      const count = document.createElement('span');
+      count.className = 'history-session-count'; count.textContent = record.questionCount + ' 题';
+      toggle.append(date, count);
+      group.append(toggle, questions);
+      list.append(group);
+
+      const session = { id: record.id, toggle, questions };
+      toggle.onclick = () => toggleHistorySession(session);
+      if (!selected || record.id === selectedId) selected = session;
     }
+    list.hidden = !entries.length;
+    const size = storageBytes < 1024 ? storageBytes + ' B' : storageBytes < 1024 ** 2
+      ? (storageBytes / 1024).toFixed(1) + ' KiB' : (storageBytes / 1024 ** 2).toFixed(1) + ' MiB';
+    $('history-space').textContent = '本账号记录占用 ' + size;
+    $('history-space').hidden = false;
     status.textContent = warning || (entries.length ? '' : '暂无面试记录');
-    showHistoryRecord(entries.find(record => record.id === historyRecord?.id) || entries[0]);
+    if (selected) await toggleHistorySession(selected, selected.id === selectedId ? questionId : undefined);
   } catch (error) { if (check === historyRequest) status.textContent = error.message; }
 }
 $('history-play').onclick = async () => {
   const record = historyRecord, question = historyQuestion;
   try {
     const bytes = await window.workbench.getInterviewAudio(record.id, question.id);
-    if (historyRecord !== record || historyQuestion !== question) return;
+    if ($('interview-history').hidden || historyRecord !== record || historyQuestion !== question) return;
     clearHistoryAudio();
     historyAudioUrl = URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }));
     const audio = $('history-audio');
@@ -748,10 +822,13 @@ $('history-play').onclick = async () => {
 };
 $('history-save-audio').onclick = () => window.workbench.saveInterviewAudio(historyRecord.id, historyQuestion.id).catch(error => toast(error.message));
 $('history-export').onclick = async () => {
+  const button = $('history-export');
+  button.disabled = true;
   try {
-    const directory = await window.workbench.exportInterviewRecord(historyRecord.id);
-    if (directory) toast('已导出到 ' + directory);
+    const file = await window.workbench.exportInterviewRecord(historyRecord.id);
+    if (file) toast('已导出到 ' + file);
   } catch (error) { toast(error.message); }
+  finally { button.disabled = false; }
 };
 $('history-remove').onclick = async () => {
   try { if (await window.workbench.removeInterviewRecord(historyRecord.id)) await openInterviewHistory(); }
@@ -826,10 +903,13 @@ $('interview-end').onclick = () => businessAction(async () => {
   return window.workbench.endInterview();
 });
 window.workbench.onBusinessState(showBusiness);
+window.workbench.onRecordWarning(toast);
 $('sidebar-quota-popover').ontoggle = event => {
   if (event.newState === 'open') return refreshQuotaBalance();
 };
 window.onfocus = refreshQuotaBalance;
+window.ononline = refreshQuotaBalance;
+window.onoffline = refreshQuotaBalance;
 setInterval(() => { if (!document.hidden) void refreshQuotaBalance(); }, QUOTA_REFRESH_INTERVAL_MS);
 $('long-audio').onclick = () => {
   longAudioMode = !longAudioMode;
@@ -839,7 +919,8 @@ $('long-audio').onclick = () => {
 $('self-test').onclick = () => startCapture('selftest');
 $('import-audio').onclick = () => {
   if (captureBusy) { toast('请先停止当前采音，再导入音频'); return; }
-  if (!readyForRequests()) { toast('请先登录并开始面试'); return; }
+  const blocked = requestBlockReason();
+  if (blocked) { toast(blocked); return; }
   $('audio-file').click();
 };
 $('audio-file').onchange = async event => {

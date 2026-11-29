@@ -85,6 +85,7 @@
     $('kb-document-dialog').showModal();
   }
   async function refreshServerDocuments() {
+    if ($('kb-server-fields').disabled) return;
     const toggle = $('kb-server-enabled');
     try {
       const result = await window.workbench.listServerKnowledge();
