@@ -55,11 +55,38 @@ class AudioCapture {
           },
           video: false,
         });
-      if (!this.stream.getAudioTracks().length) throw new Error('未取得音频轨道，请检查音源或系统权限');
+      // A pending permission request can return after a check was stopped.
+      if (this.stopping) { this.stream.getTracks().forEach(track => track.stop()); return; }
+      const track = this.stream.getAudioTracks()[0];
+      if (!track) throw new Error('未取得音频轨道，请检查音源或系统权限');
+      track.onended = () => { if (!this.stopping) this.onEnd(); };
       await this.prepare();
+      if (this.stopping) return;
+      if (track.readyState === 'ended') throw new Error('音频设备已断开');
       this.context.createMediaStreamSource(new MediaStream(this.stream.getAudioTracks())).connect(this.worklet);
-      this.stream.getAudioTracks()[0].onended = () => { if (!this.stopping) this.onEnd(); };
     } catch (error) { await this.stop(); throw error; }
+  }
+  async checkInput(source, deviceId, signal) {
+    this.recording = false;
+    let timer, cancel;
+    try {
+      signal.throwIfAborted();
+      await new Promise((resolve, reject) => {
+        cancel = () => reject(signal.reason);
+        signal.addEventListener('abort', cancel, { once: true });
+        this.onEnd = () => reject(new Error('音频设备已断开'));
+        timer = setTimeout(() => reject(new Error('打开设备超时，请检查系统权限后重试')), 12000);
+        this.start(source, deviceId).then(() => {
+          if (this.stopping) return;
+          clearTimeout(timer);
+          timer = setTimeout(resolve, 3000);
+        }, reject);
+      });
+    } finally {
+      clearTimeout(timer);
+      if (cancel) signal.removeEventListener('abort', cancel);
+      await this.stop({ flush: false });
+    }
   }
   async selfTest() {
     try {

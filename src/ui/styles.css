@@ -245,11 +245,49 @@ h3 { font-size: 15px; line-height: 1.7; margin: 0; font-weight: 600; }
 }
 body:has(#sidebar[hidden]) .toast { left: 50%; }
 .settings-overview {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(230px, 1fr);
   gap: 20px; align-items: start; max-width: 1060px;
 }
-.audio-check-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 10px; }
-.audio-check-row span { color: #756957; font-size: 13px; }
+#settings { container-type: inline-size; }
+.audio-check-heading, .channel-heading, .channel-level { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.audio-check-heading { flex-wrap: wrap; }
+.audio-check .audio-check-heading h2 { margin: 0; }
+.audio-check-heading p, .audio-check-summary { color: var(--muted); font-size: 12px; line-height: 1.6; }
+.audio-check-heading p { margin: 5px 0 0; }
+.audio-check .button.primary { min-width: 84px; }
+.audio-check label[for="microphone-device"] { margin: 18px 0 6px; color: var(--muted); }
+.audio-channels { margin-top: 16px; border: 1px solid var(--border); border-radius: 9px; overflow: hidden; }
+.audio-channel {
+  --channel-color: #985139;
+  padding: 14px 16px; background: rgb(255 250 240 / .72);
+}
+#system-channel { --channel-color: #526b53; border-top: 1px solid var(--border); background: rgb(245 246 232 / .72); }
+.channel-heading { flex-wrap: wrap; gap: 4px 12px; }
+.channel-heading h3 { display: inline-flex; align-items: center; gap: 8px; margin: 0; font-size: 14px; font-weight: 600; }
+.channel-heading svg { width: 20px; height: 20px; fill: none; stroke: var(--channel-color); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.channel-status { display: inline-flex; align-items: baseline; gap: 6px; font-size: 12px; color: var(--muted); }
+.channel-status::before { content: ""; width: 7px; height: 7px; border: 1px solid currentColor; border-radius: 50%; }
+.audio-channel[data-state="ready"] .channel-status { color: #435f4c; }
+.audio-channel[data-state="ready"] .channel-status::before { background: currentColor; }
+.audio-channel[data-state="error"] .channel-status { color: #963e2b; }
+.channel-wave {
+  display: flex; align-items: center; justify-content: space-around; gap: 2px;
+  height: 46px; margin: 8px 0; color: var(--channel-color);
+  background: linear-gradient(currentColor, currentColor) left center / 100% 1px no-repeat,
+    repeating-linear-gradient(90deg, transparent 0 calc(12.5% - 1px), rgb(118 96 68 / .10) calc(12.5% - 1px) 12.5%);
+}
+.channel-wave i { flex: 1; max-width: 5px; min-height: 1px; height: 1px; border-radius: 6px; background: currentColor; }
+.channel-level { gap: 10px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.channel-level span:last-child { min-width: 60px; text-align: right; }
+.channel-level meter {
+  flex: 1; min-width: 16px; height: 5px; appearance: none;
+  mask-image: repeating-linear-gradient(90deg, #000 0 calc(5% - 2px), transparent calc(5% - 2px) 5%);
+}
+.channel-level meter::-webkit-meter-bar { background: rgb(113 93 65 / .15); border: 0; border-radius: 0; height: 100%; }
+.channel-level meter::-webkit-meter-optimum-value { background: var(--channel-color); }
+.audio-check-summary { margin: 12px 0 0; }
+.settings-diagnostic-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+@container (max-width: 700px) { .settings-overview { grid-template-columns: minmax(0, 1fr); } }
 .ledger-panel { max-width: 800px; margin-top: 24px; padding: 24px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
 .ledger-panel p { color: var(--muted); }
 .ledger-panel table { width: 100%; border-collapse: collapse; font-size: 13px; }

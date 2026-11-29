@@ -121,7 +121,7 @@
         <button id="interview-end" class="button primary" type="button" hidden>结束面试</button>
         <button id="capture" class="button primary" type="button" disabled><span class="record-dot"></span><span id="capture-label">开始面试</span></button>
         <button id="long-audio" class="button secondary" aria-pressed="false" aria-describedby="segmentation-mode" title="开启后不按停顿分段，再次点击提交整段音频；单段最长 5 分钟">长音频处理</button>
-        <button id="self-test" class="button secondary">本地音频自检</button>
+        <button id="workspace-audio-check" class="button secondary" type="button">音源自测</button>
         <button id="import-audio" class="button secondary" title="导入 30 秒内、最大 12 MB 的 WAV 音频进行识别">导入 WAV</button>
         <input id="audio-file" type="file" accept=".wav,audio/wav" hidden>
         <div class="capture-state"><span id="capture-state">等待开始</span><div class="meter" aria-label="输入音量"><div id="meter-fill"></div></div></div>
@@ -190,23 +190,49 @@
     <section id="settings" class="view" hidden>
       <header class="page-header"><h1>设置</h1></header>
       <div class="settings-overview">
-        <section class="settings-section settings-extra" aria-labelledby="audio-check-title">
-          <h2 id="audio-check-title">音源检查</h2>
-          <label>麦克风<select id="microphone-device"><option value="">系统默认麦克风</option></select></label>
-          <div class="audio-check-row">
-            <button id="test-microphone" class="button secondary" type="button">测试麦克风</button>
-            <span id="microphone-test-status" role="status">待检查</span>
+        <section class="settings-section settings-extra audio-check" aria-labelledby="audio-check-title">
+          <header class="audio-check-heading">
+            <div><h2 id="audio-check-title">音源自测</h2>
+              <p>同时检查两路音源，安静时也能完成。</p>
+            </div>
+            <button id="test-audio" class="button primary" type="button">一键自测</button>
+          </header>
+          <label for="microphone-device">麦克风输入设备</label>
+          <select id="microphone-device"><option value="">系统默认麦克风</option></select>
+          <div class="audio-channels">
+            <section id="microphone-channel" class="audio-channel" aria-labelledby="microphone-heading">
+              <div class="channel-heading">
+                <h3 id="microphone-heading"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3m-4 0h8"/></svg>麦克风</h3>
+                <span id="microphone-test-status" class="channel-status" role="status">待检测</span>
+              </div>
+              <div id="microphone-wave" class="channel-wave" aria-hidden="true"></div>
+              <div class="channel-level"><span id="microphone-level-label">输入电平</span>
+                <meter id="microphone-meter" min="-60" max="0" value="-60" aria-label="麦克风电平（dBFS）"></meter>
+                <span id="microphone-level">— dBFS</span>
+              </div>
+            </section>
+            <section id="system-channel" class="audio-channel" aria-labelledby="system-heading">
+              <div class="channel-heading">
+                <h3 id="system-heading"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M9 21h6m-3-4v4"/></svg>电脑声音</h3>
+                <span id="system-test-status" class="channel-status" role="status">待检测</span>
+              </div>
+              <div id="system-wave" class="channel-wave" aria-hidden="true"></div>
+              <div class="channel-level"><span id="system-level-label">输入电平</span>
+                <meter id="system-meter" min="-60" max="0" value="-60" aria-label="电脑声音电平（dBFS）"></meter>
+                <span id="system-level">— dBFS</span>
+              </div>
+            </section>
           </div>
-          <div class="audio-check-row">
-            <button id="test-system" class="button secondary" type="button">测试系统声音</button>
-            <span id="system-test-status" role="status">电脑当前播放的声音</span>
-          </div>
+          <p id="audio-check-summary" class="audio-check-summary" role="status">本机采样约 3 秒，结束后自动释放设备。</p>
         </section>
         <section class="settings-section settings-extra" aria-labelledby="help-title">
           <h2 id="help-title">使用说明与诊断</h2>
           <p>连接校内 VPN，登录后在面试工作台选择「开始面试」，客户端会检查两路音源并自动采音。结束后在「面试记录」查看问答和录音。</p>
           <p>管理员联系方式 <span id="support-contact">请向校内试用组织者获取</span></p>
-          <button id="export-diagnostics" type="button" class="button secondary">导出脱敏诊断日志</button>
+          <div class="settings-diagnostic-actions">
+            <button id="export-diagnostics" type="button" class="button secondary">导出脱敏诊断日志</button>
+            <button id="self-test" type="button" class="button quiet">分帧与断句自检</button>
+          </div>
           <p id="update-status" role="status">更新通道未配置</p>
           <button id="install-update" type="button" class="button secondary" hidden>下载并安装更新</button>
         </section>

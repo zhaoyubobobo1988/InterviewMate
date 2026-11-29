@@ -4,7 +4,7 @@ if (window.location?.search === '?local-https-demo') {
   document.querySelector('#campus-access .brand strong').textContent = document.title;
   $('workspace-service-label').textContent = '本机 HTTPS 演示';
 }
-let config, capture, captureSource, captureBusy = false, stopping = false, audioTesting = false;
+let config, capture, captureSource, captureBusy = false, stopping = false, audioCheck;
 let captureInputs = [];
 let longAudioMode = false;
 let frameCount = 0, byteCount = 0, segmentCount = 0, lastFrameAt, intervals = [];
@@ -29,6 +29,7 @@ function updateStopButton() { $('stop-answer').disabled = !answering && !automat
 function toast(message) { $('toast').textContent = message; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').hidden = true; }, 6500); }
 function showView(name) {
   if (!business.username) name = 'campus-access';
+  if (name !== 'settings') audioCheck?.abort();
   $('sidebar-quota-popover').hidePopover();
   if (name !== 'interview-history' && historyAudioUrl) clearHistoryAudio();
   const onLogin = name === 'campus-access';
@@ -123,10 +124,14 @@ function showWorkspaceStatus() {
   const balanceNote = balanceRefreshFailed ? '正在重连，仍可在「面试记录」复盘本机记录。' : remaining === 0 ? '当前没有可用时长，请联系管理员领取。' : '';
   $('interview-notice').textContent = notice || balanceNote;
   $('interview-notice').hidden = !(notice || balanceNote);
+  const audioCheckBlocked = !username || captureBusy || businessBusy || Boolean(interview);
+  $('test-audio').disabled = audioCheckBlocked && !audioCheck;
+  $('workspace-audio-check').disabled = $('self-test').disabled = audioCheckBlocked || Boolean(audioCheck);
+  $('microphone-device').disabled = captureBusy || Boolean(audioCheck);
   if (!captureBusy) {
     $('capture-label').textContent = interview ? '继续采音' : '开始面试';
     const canCapture = !balanceRefreshFailed && (interview ? !endPending : remaining > 0 && healthy);
-    $('capture').disabled = !(username && !businessBusy && !audioTesting && canCapture);
+    $('capture').disabled = !(username && !businessBusy && !audioCheck && canCapture);
     $('source').disabled = !interview || Boolean(endPending);
     if (!interview) $('source').value = 'dual';
   }
@@ -216,6 +221,7 @@ function showBusiness(value) {
   business = value || {};
   const { username, balance, balanceRefreshFailed, interview, settlement, endPending } = business;
   const signedIn = Boolean(username);
+  if (interview || username !== previous.username) audioCheck?.abort();
   const recovered = signedIn && previous.balanceRefreshFailed && !balanceRefreshFailed;
   if (recovered || username !== previous.username || balance?.gift_seconds !== previous.balance?.gift_seconds
     || balance?.paid_seconds !== previous.balance?.paid_seconds) {
@@ -495,7 +501,7 @@ async function stopCapture(reason) {
   }
 }
 async function startCapture(source, prepareOnly = false) {
-  if (!business.username || captureBusy || audioTesting) return false;
+  if (!business.username || captureBusy || audioCheck) return false;
   if (!business.interview && !prepareOnly && source !== 'selftest') { toast('请先开始面试'); return false; }
   if (business.endPending && source !== 'selftest') { toast('正在确认本场结算'); return false; }
   captureBusy = true; captureSource = source; frameCount = 0; byteCount = 0; lastFrameAt = undefined; intervals = [];
@@ -544,24 +550,74 @@ async function refreshMicrophones() {
     if (inputs.some(device => device.deviceId === selected)) select.value = selected;
   } catch { /* 系统默认麦克风仍可使用，实际打开时展示错误。 */ }
 }
-async function testAudioSource(source) {
-  if (audioTesting || captureBusy || business.interview) return;
-  audioTesting = $('test-microphone').disabled = $('test-system').disabled = true;
-  showWorkspaceStatus();
-  const status = $(source + '-test-status');
-  status.textContent = source === 'system' ? '请在电脑上播放一段声音…' : '请对麦克风说一句话…';
-  let level = 0;
-  const probe = new window.AudioCapture(config.practice, rms => { level = Math.max(level, rms); }, () => {}, () => {});
-  probe.recording = false;
+function setChannelStatus(source, state, message) {
+  $(source + '-channel').dataset.state = state;
+  $(source + '-test-status').textContent = message;
+}
+function resetChannelMeter(source) {
+  const wave = $(source + '-wave');
+  wave.replaceChildren(...Array.from({ length: 36 }, () => document.createElement('i')));
+  $(source + '-level-label').textContent = '输入电平';
+  $(source + '-level').textContent = '— dBFS';
+  $(source + '-meter').value = -60;
+}
+function showChannelLevel(source, rms) {
+  const db = Math.round(20 * Math.log10(rms));
+  const level = Math.max(-60, db);
+  $(source + '-level').textContent = (rms === 0 ? '−∞' : db) + ' dBFS';
+  $(source + '-meter').value = level;
+  return (level + 60) / 60;
+}
+async function checkChannel(source, deviceId, signal) {
+  resetChannelMeter(source);
+  setChannelStatus(source, 'checking', '正在检测…');
+  const wave = $(source + '-wave');
+  let frames = 0, peak = 0;
+  const probe = new window.AudioCapture(config.practice, rms => {
+    frames++;
+    peak = Math.max(peak, rms);
+    const bar = wave.firstElementChild;
+    bar.style.height = (showChannelLevel(source, rms) * 100) + '%';
+    wave.appendChild(bar);
+  }, () => {}, () => {});
   try {
-    await probe.start(source, $('microphone-device').value);
-    await new Promise(resolve => setTimeout(resolve, 1800));
-    status.textContent = level >= config.practice.threshold ? '已检测到声音' : '已连接，暂未检测到声音';
-    if (source === 'microphone') void refreshMicrophones();
-  } catch (error) { status.textContent = error.message; }
-  finally {
-    await probe.stop({ flush: false });
-    audioTesting = $('test-microphone').disabled = $('test-system').disabled = false;
+    await probe.checkInput(source, deviceId, signal);
+    $(source + '-level-label').textContent = '采样峰值';
+    if (frames) showChannelLevel(source, peak);
+    const result = !frames ? '通道已打开 · 暂无音频帧' : peak < 0.001 ? '已就绪 · 当前安静' : '已就绪 · 检测到声音';
+    setChannelStatus(source, 'ready', result);
+    return true;
+  } catch (error) {
+    if (signal.aborted) { setChannelStatus(source, 'idle', '已停止'); return false; }
+    const message = {
+      NotAllowedError: '访问未获允许，请检查采集权限',
+      NotFoundError: '未找到可用的音频设备',
+      OverconstrainedError: '所选麦克风不可用，请重新选择',
+      NotReadableError: '设备不可读取，请检查连接或占用',
+    }[error.name] || error.message;
+    setChannelStatus(source, 'error', message);
+    return false;
+  }
+}
+async function testAudioInputs() {
+  if (audioCheck) { audioCheck.abort(); return; }
+  if (!business.username || businessBusy || captureBusy || business.interview) return;
+  audioCheck = new AbortController();
+  const { signal } = audioCheck;
+  $('test-audio').textContent = '停止自测';
+  $('audio-check-summary').textContent = '正在本机检测麦克风和电脑声音…';
+  showWorkspaceStatus();
+  try {
+    // Request loopback in the same user gesture; both channels finish independently.
+    const results = await Promise.all(['system', 'microphone'].map(source =>
+      checkChannel(source, $('microphone-device').value, signal)));
+    const count = results.filter(Boolean).length;
+    $('audio-check-summary').textContent = signal.aborted ? '自测已停止。' :
+      count === 2 ? '两路采集通道均可打开，设备已释放。' : `已完成自测，${count}/2 路可用。请检查上方提示。`;
+    if (!signal.aborted) void refreshMicrophones();
+  } finally {
+    audioCheck = undefined;
+    $('test-audio').textContent = '重新自测';
     showWorkspaceStatus();
   }
 }
@@ -882,8 +938,15 @@ $('campus-logout').onclick = $('sidebar-logout').onclick = () => {
   });
 };
 $('ledger-more').onclick = () => loadLedger(true);
-$('test-microphone').onclick = () => testAudioSource('microphone');
-$('test-system').onclick = () => testAudioSource('system');
+$('test-audio').onclick = testAudioInputs;
+$('workspace-audio-check').onclick = () => {
+  if (showView('settings')) return testAudioInputs();
+};
+$('microphone-device').onchange = () => {
+  resetChannelMeter('microphone');
+  setChannelStatus('microphone', 'idle', '待检测');
+  $('audio-check-summary').textContent = '麦克风已切换，可重新自测。';
+};
 $('capture').onclick = async () => {
   if ($('capture').disabled) return;
   if (capture) return stopCapture();
@@ -916,7 +979,9 @@ $('long-audio').onclick = () => {
   for (const input of captureInputs) input.segmenter.setLongAudioMode(longAudioMode);
   updateAudioMode();
 };
-$('self-test').onclick = () => startCapture('selftest');
+$('self-test').onclick = () => {
+  if (showView('workspace')) return startCapture('selftest');
+};
 $('import-audio').onclick = () => {
   if (captureBusy) { toast('请先停止当前采音，再导入音频'); return; }
   const blocked = requestBlockReason();

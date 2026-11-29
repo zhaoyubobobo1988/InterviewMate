@@ -18,7 +18,9 @@ async function workspace(workbench = {}) {
       removeAttribute(name) { delete this.attributes[name]; },
       setAttribute(name, value) { this.attributes[name] = value; },
       classList: { add() {}, remove() {}, toggle() {} },
+      get firstElementChild() { return this.children[0]; },
       append(...children) { this.children.push(...children); },
+      appendChild(child) { this.children = this.children.filter(item => item !== child).concat(child); },
       replaceChildren(...children) { this.children = children; },
       prepend(child) { this.children.unshift(child); },
       remove() {},
@@ -31,7 +33,7 @@ async function workspace(workbench = {}) {
       getElementById(id) { if (!elements.has(id)) elements.set(id, element()); return elements.get(id); },
       querySelectorAll: () => [], createElement: element,
     },
-    Int16Array, Math, URL, Blob, performance, clearTimeout, setTimeout: (...args) => setTimeout(...args).unref(), crypto: { randomUUID },
+    Int16Array, Math, URL, Blob, AbortController, performance, clearTimeout, setTimeout: (...args) => setTimeout(...args).unref(), crypto: { randomUUID },
     setInterval: callback => scheduledIntervals.push(callback),
   };
   vm.createContext(context);
@@ -41,6 +43,83 @@ async function workspace(workbench = {}) {
   vm.runInContext(await fs.readFile(path.join(__dirname, '../src/ui/renderer.js'), 'utf8'), context);
   return { context, elements, scheduledIntervals };
 }
+
+test('一键自测同时打开两路，零电平和空闲回环均可结束，不启动面试或分段', async t => {
+  const { context, elements } = await workspace();
+  const opened = [], stopped = [];
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  context.setTimeout = setTimeout;
+  context.clearTimeout = clearTimeout;
+  context.window.AudioCapture = class extends context.window.AudioCapture {
+    async start(source, deviceId) {
+      opened.push(source);
+      this.source = source;
+      assert.equal(this.recording, false);
+      if (source === 'microphone') { assert.equal(deviceId, 'selected-mic'); this.onFrame(0, 3200); }
+    }
+    async stop(options) { assert.equal(options.flush, false); stopped.push(this.source); await super.stop(options); }
+  };
+  vm.runInContext("config = {practice:{}}; showBusiness({username:'student'})", context);
+  context.document.getElementById('microphone-device').value = 'selected-mic';
+  const checking = elements.get('workspace-audio-check').onclick();
+  assert.deepEqual(opened, ['system', 'microphone']);
+  assert.equal(elements.get('microphone-device').disabled, true);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(3000);
+  await checking;
+  assert.equal(elements.get('microphone-test-status').textContent, '已就绪 · 当前安静');
+  assert.equal(elements.get('microphone-level').textContent, '−∞ dBFS');
+  assert.equal(elements.get('system-test-status').textContent, '通道已打开 · 暂无音频帧');
+  assert.equal(elements.get('system-level').textContent, '— dBFS');
+  assert.deepEqual(stopped.sort(), ['microphone', 'system']);
+  assert.equal(elements.get('microphone-device').disabled, false);
+  assert.equal(elements.has('segment-count'), false);
+});
+
+test('单路拒绝权限不影响另一路真实电平、波形和峰值', async t => {
+  const { context, elements } = await workspace();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  context.setTimeout = setTimeout;
+  context.clearTimeout = clearTimeout;
+  context.window.AudioCapture = class extends context.window.AudioCapture {
+    async start(source) {
+      if (source === 'microphone') throw new DOMException('Denied', 'NotAllowedError');
+      this.onFrame(0.1, 3200);
+      this.onFrame(0, 3200);
+    }
+  };
+  vm.runInContext("config = {practice:{}}; showBusiness({username:'student'})", context);
+  const checking = elements.get('test-audio').onclick();
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(3000);
+  await checking;
+  assert.match(elements.get('microphone-test-status').textContent, /权限/);
+  assert.equal(elements.get('system-test-status').textContent, '已就绪 · 检测到声音');
+  assert.equal(elements.get('system-level').textContent, '-20 dBFS');
+  assert.ok(parseFloat(elements.get('system-wave').children.at(-2).style.height) > 0);
+  assert.equal(elements.get('system-wave').children.at(-1).style.height, '0%');
+  assert.match(elements.get('audio-check-summary').textContent, /1\/2/);
+});
+
+test('离开设置立即取消，随后返回的麦克风、回环和屏幕轨道均已释放', async () => {
+  const { context, elements } = await workspace();
+  const permissions = [], released = [];
+  const request = () => new Promise(resolve => permissions.push(resolve));
+  context.navigator = { mediaDevices: { getDisplayMedia: request, getUserMedia: request } };
+  context.window.AudioCapture = Object.getPrototypeOf(context.window.AudioCapture);
+  vm.runInContext("config = {practice:{}}; showBusiness({username:'student'})", context);
+  const checking = elements.get('test-audio').onclick();
+  vm.runInContext("showView('workspace')", context);
+  await checking;
+  assert.equal(elements.get('test-audio').disabled, false);
+  assert.match(elements.get('audio-check-summary').textContent, /已停止/);
+  for (const [i, grant] of permissions.entries()) {
+    const tracks = (i === 0 ? ['screen', 'loopback'] : ['microphone']).map(name => ({ stop: () => released.push(name) }));
+    grant({ getTracks: () => tracks });
+  }
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(released, ['screen', 'loopback', 'microphone']);
+});
 
 test('已配置个人密钥时仍须先验证校内账号，验证前隐藏侧栏和内部页面', async () => {
   let configReads = 0;
