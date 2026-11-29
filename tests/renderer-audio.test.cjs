@@ -23,7 +23,7 @@ async function workspace(workbench = {}) {
     };
   }
   const context = {
-    window: { workbench: { onAnswer() {}, onBusinessState() {}, restoreAccount: () => new Promise(() => {}),
+    window: { workbench: { onAnswer() {}, onBusinessState() {}, onRecordWarning() {}, restoreAccount: () => new Promise(() => {}),
       listLedger: async () => ({ entries: [] }), ...workbench } },
     document: {
       getElementById(id) { if (!elements.has(id)) elements.set(id, element()); return elements.get(id); },

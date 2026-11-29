@@ -39,7 +39,8 @@ let window, config, sharedConfig, knowledge, business, serverAnswers, fetchServi
 const records = new InterviewRecords(path.join(dataDirectory, 'interview-records'));
 const preferences = new AccountPreferences(path.join(dataDirectory, 'account-preferences.json'));
 const diagnostics = [];
-let recordedScene, settledScene, recordsWarning;
+let recordedScene, settledScene;
+const recordsWarnings = new WeakMap();
 let update = { message: '更新通道未配置' }, installingUpdate = false;
 const asrControllers = new Set();
 const answerControllers = new Map();
@@ -148,10 +149,16 @@ function emit(value) {
   if (business.signedIn && window && !window.isDestroyed()) window.webContents.send('answer:event', value);
 }
 
-function rememberRecord(work) {
+function rememberRecord(account, work) {
   work.catch(error => {
-    recordsWarning = '部分面试记录未能保存，请检查本地目录';
-    console.error(recordsWarning, error.message);
+    const warning = ['ENOSPC', 'EDQUOT'].includes(error.code)
+      ? '本地磁盘空间不足，部分面试记录未能保存，请清理空间。'
+      : '部分面试记录未能保存，请检查本地目录';
+    if (recordsWarnings.get(account) !== warning) {
+      recordsWarnings.set(account, warning);
+      if (account === business.account && window && !window.isDestroyed()) window.webContents.send('records:warning', warning);
+    }
+    console.error(warning, error.message);
   });
 }
 
@@ -182,11 +189,11 @@ app.whenReady().then(async () => {
     const { account } = business;
     if (account && state.interview && state.interview.interview_session_id !== recordedScene) {
       recordedScene = state.interview.interview_session_id;
-      rememberRecord(records.begin(account, state.interview));
+      rememberRecord(account, records.begin(account, state.interview));
     }
     if (account && state.settlement && state.settlement.interview_session_id !== settledScene) {
       settledScene = state.settlement.interview_session_id;
-      rememberRecord(records.finish(account, state.settlement));
+      rememberRecord(account, records.finish(account, state.settlement));
     }
     if (!window || window.isDestroyed()) return;
     if (state.username) {
@@ -280,7 +287,11 @@ app.whenReady().then(async () => {
       if (file) await fs.rm(file, { force: true });
     }
   });
-  handle('records:list', async () => ({ entries: await records.snapshot(business.account), warning: recordsWarning }));
+  handle('records:list', async () => {
+    const { account } = business;
+    const [entries, storageBytes] = await Promise.all([records.snapshot(account), records.storageBytes(account)]);
+    return { entries, storageBytes, warning: recordsWarnings.get(account) };
+  });
   handle('records:audio', ({ id, questionId }) => records.audio(business.account, id, questionId));
   handle('records:save-audio', async ({ id, questionId }) => {
     const wav = await records.audio(business.account, id, questionId);
@@ -291,8 +302,10 @@ app.whenReady().then(async () => {
   });
   handle('records:export', async id => {
     const { account } = business;
-    const selected = await dialog.showOpenDialog(window, { title: '选择面试记录的导出目录', properties: ['openDirectory', 'createDirectory'] });
-    return selected.canceled ? null : records.export(account, id, selected.filePaths[0]);
+    const selected = await dialog.showSaveDialog(window, {
+      title: '导出整场面试', defaultPath: '面试记录.zip', filters: [{ name: 'ZIP 压缩包', extensions: ['zip'] }],
+    });
+    return selected.canceled ? null : records.export(account, id, selected.filePath);
   });
   handle('records:remove', async id => {
     const { account, interview } = business;
@@ -388,8 +401,9 @@ app.whenReady().then(async () => {
     const controller = new AbortController(); asrControllers.add(controller);
     const start = performance.now();
     try {
+      rememberRecord(account, records.updateQuestion(account, provider.interviewId, { id: input.id }, pcmToWav(pcm)));
       const result = await transcribeResult(provider, pcm, controller.signal, input.id, fetchService);
-      rememberRecord(records.updateQuestion(account, provider.interviewId, { id: input.id, text: result.text }, pcmToWav(pcm)));
+      rememberRecord(account, records.updateQuestion(account, provider.interviewId, { id: input.id, text: result.text }));
       return { text: result.text, requestId: result.request_id, elapsedMs: Math.round(performance.now() - start) };
     } finally { asrControllers.delete(controller); }
   });
@@ -406,7 +420,7 @@ app.whenReady().then(async () => {
     let answer = '';
     const controller = new AbortController();
     const publishEvent = timedEvents(controller, id);
-    const rememberAnswer = status => rememberRecord(records.updateQuestion(account, provider.interviewId, { id, text: question, answer, status }));
+    const rememberAnswer = status => rememberRecord(account, records.updateQuestion(account, provider.interviewId, { id, text: question, answer, status }));
     answerControllers.set(id, controller);
     serverAnswers.answer(provider, context, question, event => {
       if (event.type === 'delta') answer += event.delta;

@@ -1,8 +1,20 @@
 const fs = require('node:fs/promises');
+const { createReadStream, createWriteStream } = require('node:fs');
 const path = require('node:path');
-const { createHash } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
+const { Readable } = require('node:stream');
+const { pipeline } = require('node:stream/promises');
+const JSZip = require('jszip');
 
 const hash = value => createHash('sha256').update(value).digest('hex');
+
+async function writeRecordFile(destination, data) {
+  const staged = destination + '.' + randomUUID() + '.tmp';
+  try {
+    await fs.writeFile(staged, data, { flag: 'wx', mode: 0o600 });
+    await fs.rename(staged, destination);
+  } finally { await fs.rm(staged, { force: true }); }
+}
 
 class InterviewRecords {
   constructor(root) {
@@ -30,20 +42,37 @@ class InterviewRecords {
     return record;
   }
 
+  enqueue(work) {
+    const task = this.writes.then(work);
+    this.writes = task.catch(() => {});
+    return task;
+  }
+
   update(account, change) {
-    const task = this.writes.then(async () => {
+    return this.enqueue(async () => {
       const folder = this.folder(account);
       const records = await this.read(folder);
       const value = await change(records, folder);
       if (value === undefined) return;
       await fs.mkdir(folder, { recursive: true });
-      const staged = path.join(folder, 'records.json.tmp');
-      await fs.writeFile(staged, JSON.stringify(records), { mode: 0o600 });
-      await fs.rename(staged, path.join(folder, 'records.json'));
+      await writeRecordFile(path.join(folder, 'records.json'), JSON.stringify(records));
       return value;
     });
-    this.writes = task.catch(() => {});
-    return task;
+  }
+
+  async storageBytes(account) {
+    await this.writes;
+    const folder = this.folder(account);
+    let files;
+    try { files = await fs.readdir(folder, { withFileTypes: true }); }
+    catch (error) { if (error.code === 'ENOENT') return 0; throw error; }
+    let bytes = 0;
+    for (const file of files) {
+      if (!file.isFile() || (file.name !== 'records.json' && !file.name.endsWith('.wav'))) continue;
+      try { bytes += (await fs.stat(path.join(folder, file.name))).size; }
+      catch (error) { if (error.code !== 'ENOENT') throw error; }
+    }
+    return bytes;
   }
 
   begin(account, session) {
@@ -60,6 +89,7 @@ class InterviewRecords {
       const record = records.find(entry => entry.id === settlement.interview_session_id);
       if (!record) return;
       record.endedAt = settlement.ended_at;
+      record.elapsedSeconds = settlement.elapsed_seconds;
       record.chargedSeconds = settlement.charged_seconds;
       return true;
     });
@@ -71,7 +101,7 @@ class InterviewRecords {
       if (!record) return;
       const existing = record.questions.find(entry => entry.id === question.id);
       if (wav) {
-        await fs.writeFile(this.audioFile(folder, scene, question.id), wav, { mode: 0o600 });
+        await writeRecordFile(this.audioFile(folder, scene, question.id), wav);
         question = { ...question, hasAudio: true };
       }
       if (existing) Object.assign(existing, question);
@@ -104,20 +134,40 @@ class InterviewRecords {
     return true;
   }
 
-  async export(account, id, destination) {
-    const record = await this.get(account, id);
-    const target = await fs.mkdtemp(path.join(destination, 'InterviewMate-'));
-    const sections = ['# 面试记录', '开场 ' + record.startedAt, '扣时 ' + (record.chargedSeconds ?? '待确认')];
-    for (const [index, question] of record.questions.entries()) {
-      sections.push('## ' + (index + 1) + '. ' + question.text, question.answer || '暂无回答');
-      if (question.hasAudio) {
-        const name = String(index + 1).padStart(3, '0') + '.wav';
-        await fs.copyFile(this.audioFile(this.folder(account), id, question.id), path.join(target, name));
+  export(account, id, destination) {
+    return this.enqueue(async () => {
+      const folder = this.folder(account);
+      const record = (await this.read(folder)).find(entry => entry.id === id);
+      if (!record) throw new Error('找不到该面试记录');
+      const zip = new JSZip();
+      const elapsed = record.elapsedSeconds ?? (record.endedAt
+        ? Math.max(0, Math.floor((Date.parse(record.endedAt) - Date.parse(record.startedAt)) / 1000)) : null);
+      const sections = ['# 面试记录', '开场 ' + record.startedAt,
+        '时长 ' + (elapsed === null ? '待确认' : elapsed + ' 秒'),
+        '扣时 ' + (record.chargedSeconds === undefined ? '待确认' : record.chargedSeconds + ' 秒')];
+      for (const [index, question] of record.questions.entries()) {
+        const number = 'Q' + String(index + 1).padStart(3, '0');
+        sections.push('## ' + number, question.text || '录音片段', question.answer || '暂无回答');
+        if (!question.hasAudio) continue;
+        const file = this.audioFile(folder, id, question.id);
+        try { await fs.access(file); }
+        catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+          sections.push('本题录音缺失');
+          continue;
+        }
+        const name = 'audio/' + number + '.wav';
+        zip.file(name, Readable.from((async function* () { yield* createReadStream(file); })()));
         sections.push('[本题录音](' + name + ')');
       }
-    }
-    await fs.writeFile(path.join(target, '面试记录.md'), sections.join('\n\n') + '\n');
-    return target;
+      zip.file('面试记录.md', sections.join('\n\n') + '\n');
+      const staged = destination + '.' + randomUUID() + '.tmp';
+      try {
+        await pipeline(zip.generateNodeStream({ streamFiles: true }), createWriteStream(staged, { flags: 'wx', mode: 0o600 }));
+        await fs.rename(staged, destination);
+        return destination;
+      } finally { await fs.rm(staged, { force: true }); }
+    });
   }
 }
 

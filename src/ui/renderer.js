@@ -693,7 +693,7 @@ function clearHistoryAudio() {
 function showHistoryQuestion(question) {
   clearHistoryAudio();
   historyQuestion = question;
-  $('history-question').textContent = question?.text || '本场暂无问题';
+  $('history-question').textContent = question?.text || (question ? '录音片段' : '本场暂无问题');
   renderAnswerText($('history-answer'), question?.answer || (question ? '暂无回答' : ''));
   $('history-audio-actions').hidden = !question?.hasAudio;
   for (const button of $('history-questions').children) button.setAttribute('aria-current', String(button.dataset.question === question?.id));
@@ -718,9 +718,10 @@ function showHistoryRecord(record) {
 async function openInterviewHistory() {
   const check = ++historyRequest;
   const status = $('history-status'), list = $('history-list');
+  $('history-space').hidden = true;
   status.textContent = '正在读取面试记录…';
   try {
-    const { entries, warning } = await window.workbench.listInterviewRecords();
+    const { entries, storageBytes, warning } = await window.workbench.listInterviewRecords();
     if (check !== historyRequest) return;
     list.replaceChildren();
     for (const record of entries) {
@@ -730,6 +731,10 @@ async function openInterviewHistory() {
       button.onclick = () => showHistoryRecord(record);
       list.append(button);
     }
+    const size = storageBytes < 1024 ? storageBytes + ' B' : storageBytes < 1024 ** 2
+      ? (storageBytes / 1024).toFixed(1) + ' KiB' : (storageBytes / 1024 ** 2).toFixed(1) + ' MiB';
+    $('history-space').textContent = '本账号记录占用 ' + size;
+    $('history-space').hidden = false;
     status.textContent = warning || (entries.length ? '' : '暂无面试记录');
     showHistoryRecord(entries.find(record => record.id === historyRecord?.id) || entries[0]);
   } catch (error) { if (check === historyRequest) status.textContent = error.message; }
@@ -748,10 +753,13 @@ $('history-play').onclick = async () => {
 };
 $('history-save-audio').onclick = () => window.workbench.saveInterviewAudio(historyRecord.id, historyQuestion.id).catch(error => toast(error.message));
 $('history-export').onclick = async () => {
+  const button = $('history-export');
+  button.disabled = true;
   try {
-    const directory = await window.workbench.exportInterviewRecord(historyRecord.id);
-    if (directory) toast('已导出到 ' + directory);
+    const file = await window.workbench.exportInterviewRecord(historyRecord.id);
+    if (file) toast('已导出到 ' + file);
   } catch (error) { toast(error.message); }
+  finally { button.disabled = false; }
 };
 $('history-remove').onclick = async () => {
   try { if (await window.workbench.removeInterviewRecord(historyRecord.id)) await openInterviewHistory(); }
@@ -826,6 +834,7 @@ $('interview-end').onclick = () => businessAction(async () => {
   return window.workbench.endInterview();
 });
 window.workbench.onBusinessState(showBusiness);
+window.workbench.onRecordWarning(toast);
 $('sidebar-quota-popover').ontoggle = event => {
   if (event.newState === 'open') return refreshQuotaBalance();
 };
