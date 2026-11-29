@@ -78,11 +78,24 @@ async function runInterview() {
   const settledOverview = document.getElementById('quota-popover-total').textContent;
   const ledger = await api.listLedger(0);
   const { entries } = await api.listInterviewRecords();
-  const history = entries[0];
+  const history = await api.getInterviewRecord(entries[0].id);
   const wav = await api.getInterviewAudio(history.id, id);
+  await document.querySelector('[data-view="interview-history"]').onclick();
+  const tree = document.getElementById('history-list');
+  const detail = document.getElementById('history-detail');
+  const session = tree.querySelector('button[aria-expanded="true"]');
+  const questions = document.getElementById(session.getAttribute('aria-controls'));
+  const historyExpanded = questions.querySelector('button[aria-current="true"]').textContent === transcription.text
+    && document.getElementById('history-session-id').textContent === history.id
+    && document.getElementById('history-answer').textContent.includes('项目目标')
+    && tree.getBoundingClientRect().right < detail.getBoundingClientRect().left;
+  await session.onclick();
+  const historyCollapsed = !session.closest('[hidden]') && questions.hidden && detail.hidden;
+  await session.onclick();
+  const historyReopened = !questions.hidden && !detail.hidden;
   return { locked, baseUrl, demoLabeled, managedConnection, savedPreferences, login, sidebarReady, sidebarOverview,
     sidebarLedger, workspaceReady, hasHome, hasOldKey, ready, captureStarted, started, sidebarLogoutDisabled, transcription, deltas, result, captureReset,
-    settledOverview, ledger, history, wavSize: wav.byteLength };
+    settledOverview, ledger, history, wavSize: wav.byteLength, historyExpanded, historyCollapsed, historyReopened };
 }
 
 app.once('browser-window-created', (_event, window) => {
@@ -115,8 +128,12 @@ app.once('browser-window-created', (_event, window) => {
       assert.equal(result.settledOverview, '4 分 58 秒');
       assert.equal(result.ledger.entries[0].entry_kind, 'usage');
       assert.equal(result.history.chargedSeconds, 2);
+      assert.match(result.history.questions[0].transcript, /项目/);
       assert.match(result.history.questions[0].answer, /项目目标/);
       assert(result.wavSize > 44);
+      assert.equal(result.historyExpanded, true);
+      assert.equal(result.historyCollapsed, true);
+      assert.equal(result.historyReopened, true);
 
       const accountMenuOpened = await window.webContents.executeJavaScript(`
         document.getElementById('sidebar-toggle').click();

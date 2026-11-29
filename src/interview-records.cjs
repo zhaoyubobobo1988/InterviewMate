@@ -5,41 +5,96 @@ const { createHash, randomUUID } = require('node:crypto');
 const { Readable } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const JSZip = require('jszip');
+const { InterviewRecordDatabase } = require('./interview-record-db.cjs');
 
-const hash = value => createHash('sha256').update(value).digest('hex');
+const DATABASE = 'history.sqlite';
+const AUDIO_FILE = /^[a-f0-9]{64}\.wav$/;
+const AUDIO_TEMP = /^[a-f0-9]{64}\.wav\.[a-f0-9-]{36}\.tmp$/;
+const hash = values => createHash('sha256').update(JSON.stringify(values)).digest('hex');
+const audioName = (scene, question) => hash([scene, question]) + '.wav';
 
-async function writeRecordFile(destination, data) {
+function audioLocation(folder, scene, question, file) {
+  if (!file) return null;
+  if (file !== audioName(scene, question)) throw new Error('面试录音索引无效');
+  return path.join(folder, file);
+}
+
+async function fileInfo(file) {
+  try {
+    const info = await fs.lstat(file);
+    if (!info.isFile()) throw new Error('本地历史文件路径异常');
+    return info;
+  } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+}
+
+async function writeWav(destination, wav) {
   const staged = destination + '.' + randomUUID() + '.tmp';
   try {
-    await fs.writeFile(staged, data, { flag: 'wx', mode: 0o600 });
+    await fs.writeFile(staged, wav, { flag: 'wx', mode: 0o600 });
     await fs.rename(staged, destination);
   } finally { await fs.rm(staged, { force: true }); }
 }
 
+async function importLegacy(root, staged, account, db) {
+  const source = path.join(root, hash([account.baseUrl, account.username]));
+  let records;
+  try { records = JSON.parse(await fs.readFile(path.join(source, 'records.json'), 'utf8')); }
+  catch (error) { if (error.code === 'ENOENT') return ''; throw error; }
+  if (!Array.isArray(records)) throw new Error('旧面试记录格式无效');
+
+  const registered = Date.parse(account.createdAt);
+  const eligible = [];
+  for (const record of records) {
+    // 旧目录按用户名分组。更早的场次可能属于已注销的同名账号。
+    const started = Date.parse(record?.startedAt);
+    if (!(started > registered)) continue;
+    if (typeof record.id !== 'string' || !record.id || !Array.isArray(record.questions)) {
+      throw new Error('旧面试场次格式无效');
+    }
+    const questions = [];
+    for (const question of record.questions) {
+      if (typeof question?.id !== 'string' || !question.id) throw new Error('旧面试题目格式无效');
+      let audio;
+      if (question.hasAudio) {
+        const name = audioName(record.id, question.id);
+        const oldWav = path.join(source, name);
+        const info = await fileInfo(oldWav);
+        audio = { path: name, bytes: info?.size };
+        if (info) {
+          const destination = path.join(staged, name);
+          await fs.copyFile(oldWav, destination);
+          if ((await fs.stat(destination)).size !== info.size) throw new Error('旧录音复制校验失败');
+        }
+      }
+      questions.push({ question, audio });
+    }
+    eligible.push({ record, startedAt: new Date(started).toISOString(), questions });
+  }
+  db.transaction(() => {
+    for (const { record, startedAt, questions } of eligible) {
+      if (!db.begin(record.id, startedAt)) throw new Error('旧面试场次编号重复');
+      db.finish(record.id, record);
+      for (const { question, audio } of questions) db.saveQuestion(record.id, question, audio);
+    }
+    const rows = db.list();
+    const questionCount = eligible.reduce((count, entry) => count + entry.questions.length, 0);
+    if (rows.length !== eligible.length || rows.reduce((count, entry) => count + entry.questionCount, 0) !== questionCount) {
+      throw new Error('旧面试记录导入校验失败');
+    }
+  });
+  return eligible.length !== records.length ? '部分旧记录无法确认归属，已保留在原目录备份。' : '';
+}
+
 class InterviewRecords {
   constructor(root) {
-    this.root = root;
+    this.root = path.resolve(root);
     this.writes = Promise.resolve();
+    this.prepared = new Map();
   }
 
-  folder({ baseUrl, username }) {
-    return path.join(this.root, hash(JSON.stringify([baseUrl, username])));
-  }
-
-  async read(folder) {
-    try { return JSON.parse(await fs.readFile(path.join(folder, 'records.json'), 'utf8')); }
-    catch (error) { if (error.code === 'ENOENT') return []; throw error; }
-  }
-
-  async snapshot(account) {
-    await this.writes;
-    return this.read(this.folder(account));
-  }
-
-  async get(account, id) {
-    const record = (await this.snapshot(account)).find(entry => entry.id === id);
-    if (!record) throw new Error('找不到该面试记录');
-    return record;
+  folder({ baseUrl, userId }) {
+    if (!userId) throw new Error('缺少校内账号标识，无法访问本机记录');
+    return path.join(this.root, hash([baseUrl, userId]));
   }
 
   enqueue(work) {
@@ -48,97 +103,136 @@ class InterviewRecords {
     return task;
   }
 
-  update(account, change) {
+  drain() { return this.writes; }
+
+  async prepare(folder, account) {
+    await fs.mkdir(this.root, { recursive: true });
+    const prefix = '.' + path.basename(folder) + '-';
+    const entries = await fs.readdir(this.root, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.isDirectory() && entry.name.startsWith(prefix) && /^[A-Za-z0-9]{6}$/.test(entry.name.slice(prefix.length))) {
+        await fs.rm(path.join(this.root, entry.name), { recursive: true, force: true });
+      }
+    }
+
+    let warning = '';
+    if (!await fileInfo(path.join(folder, DATABASE))) {
+      if (entries.some(entry => entry.name === path.basename(folder))) {
+        throw new Error('本机面试记录数据库缺失，请检查历史目录或备份');
+      }
+      const staged = await fs.mkdtemp(path.join(this.root, prefix));
+      try {
+        const db = new InterviewRecordDatabase(path.join(staged, DATABASE), { initialize: true });
+        try { warning = await importLegacy(this.root, staged, account, db); }
+        finally { db.close(); }
+        // 原 JSON 和 WAV 留在旧目录，完整导入才发布新目录。
+        await fs.rename(staged, folder);
+      } catch (error) {
+        throw Object.assign(new Error('本机历史初始化未完成，原始文件已保留。请检查磁盘或备份后重新打开历史。' + error.message, {
+          cause: error,
+        }), { code: error.code, errcode: error.errcode });
+      } finally { await fs.rm(staged, { recursive: true, force: true }); }
+    }
+
+    const db = new InterviewRecordDatabase(path.join(folder, DATABASE));
+    let cleanupFailed = false;
+    try {
+      const indexed = db.audioPaths();
+      for (const entry of await fs.readdir(folder, { withFileTypes: true })) {
+        if (!entry.isFile() || (!AUDIO_TEMP.test(entry.name) && !(AUDIO_FILE.test(entry.name) && !indexed.has(entry.name)))) continue;
+        try { await fs.rm(path.join(folder, entry.name), { force: true }); }
+        catch { cleanupFailed = true; }
+      }
+    } finally { db.close(); }
+    if (cleanupFailed) warning = [warning, '部分孤立录音暂时无法清理，下次启动会重试。'].filter(Boolean).join(' ');
+    this.prepared.set(folder, warning);
+  }
+
+  run(account, work) {
     return this.enqueue(async () => {
       const folder = this.folder(account);
-      const records = await this.read(folder);
-      const value = await change(records, folder);
-      if (value === undefined) return;
-      await fs.mkdir(folder, { recursive: true });
-      await writeRecordFile(path.join(folder, 'records.json'), JSON.stringify(records));
-      return value;
+      if (!this.prepared.has(folder)) await this.prepare(folder, account);
+      const db = new InterviewRecordDatabase(path.join(folder, DATABASE));
+      try { return await work(db, folder); }
+      finally { db.close(); }
     });
   }
 
-  async storageBytes(account) {
-    await this.writes;
-    const folder = this.folder(account);
-    let files;
-    try { files = await fs.readdir(folder, { withFileTypes: true }); }
-    catch (error) { if (error.code === 'ENOENT') return 0; throw error; }
-    let bytes = 0;
-    for (const file of files) {
-      if (!file.isFile() || (file.name !== 'records.json' && !file.name.endsWith('.wav'))) continue;
-      try { bytes += (await fs.stat(path.join(folder, file.name))).size; }
-      catch (error) { if (error.code !== 'ENOENT') throw error; }
-    }
-    return bytes;
+  list(account) {
+    return this.run(account, async (db, folder) => {
+      let storageBytes = 0;
+      for (const entry of await fs.readdir(folder, { withFileTypes: true })) {
+        if (!entry.isFile() || (entry.name !== DATABASE && !AUDIO_FILE.test(entry.name))) continue;
+        storageBytes += (await fileInfo(path.join(folder, entry.name)))?.size ?? 0;
+      }
+      return { entries: db.list(), storageBytes, warning: this.prepared.get(folder) };
+    });
+  }
+
+  get(account, id) {
+    return this.run(account, db => {
+      const record = db.get(id);
+      record.questions = record.questions.map(({ audioPath, ...question }) => ({ ...question, hasAudio: Boolean(audioPath) }));
+      return record;
+    });
   }
 
   begin(account, session) {
-    const id = session.interview_session_id;
-    return this.update(account, records => {
-      if (records.some(record => record.id === id)) return;
-      records.unshift({ id, startedAt: session.started_at || new Date().toISOString(), questions: [] });
-      return true;
-    });
+    return this.run(account, db => db.begin(session.interview_session_id, new Date(session.started_at ?? Date.now()).toISOString()));
   }
 
   finish(account, settlement) {
-    return this.update(account, records => {
-      const record = records.find(entry => entry.id === settlement.interview_session_id);
-      if (!record) return;
-      record.endedAt = settlement.ended_at;
-      record.elapsedSeconds = settlement.elapsed_seconds;
-      record.chargedSeconds = settlement.charged_seconds;
-      return true;
-    });
+    return this.run(account, db => db.finish(settlement.interview_session_id, {
+      endedAt: settlement.ended_at, elapsedSeconds: settlement.elapsed_seconds, chargedSeconds: settlement.charged_seconds,
+    }));
   }
 
   updateQuestion(account, scene, question, wav) {
-    return this.update(account, async (records, folder) => {
-      const record = records.find(entry => entry.id === scene);
-      if (!record) return;
-      const existing = record.questions.find(entry => entry.id === question.id);
+    const recordedAt = wav && new Date().toISOString();
+    return this.run(account, async (db, folder) => {
+      let audio, destination;
       if (wav) {
-        await writeRecordFile(this.audioFile(folder, scene, question.id), wav);
-        question = { ...question, hasAudio: true };
+        const name = audioName(scene, question.id);
+        destination = path.join(folder, name);
+        if (!db.audioPath(scene, question.id) || !await fileInfo(destination)) {
+          audio = { path: name, recordedAt, bytes: wav.length };
+        }
       }
-      if (existing) Object.assign(existing, question);
-      else record.questions.push(question);
+      // 先提交可恢复的索引。写入中退出时，只有未发布的临时文件需要清理。
+      const saved = db.saveQuestion(scene, question, audio);
+      if (saved && audio) await writeWav(destination, wav);
+      return saved;
+    });
+  }
+
+  audio(account, scene, questionId) {
+    return this.run(account, async (db, folder) => {
+      const file = audioLocation(folder, scene, questionId, db.audioPath(scene, questionId));
+      if (!file) throw new Error('本题没有录音');
+      try { return await fs.readFile(file); }
+      catch (error) {
+        if (error.code === 'ENOENT') throw new Error('本题录音文件已缺失', { cause: error });
+        throw error;
+      }
+    });
+  }
+
+  remove(account, id) {
+    return this.run(account, async (db, folder) => {
+      const files = db.remove(id);
+      if (!files) return false;
+      const results = await Promise.allSettled(files.map(async question => {
+        await fs.rm(audioLocation(folder, id, question.id, question.audio_path), { force: true });
+      }));
+      const failure = results.find(result => result.status === 'rejected');
+      if (failure) throw new Error('文字记录已删除，部分录音暂时无法清理，下次启动会重试。', { cause: failure.reason });
       return true;
     });
   }
 
-  audioFile(folder, scene, questionId) {
-    return path.join(folder, hash(JSON.stringify([scene, questionId])) + '.wav');
-  }
-
-  async audio(account, scene, questionId) {
-    const record = await this.get(account, scene);
-    if (!record.questions.some(entry => entry.id === questionId && entry.hasAudio)) throw new Error('本题没有录音');
-    return fs.readFile(this.audioFile(this.folder(account), scene, questionId));
-  }
-
-  async remove(account, id) {
-    const removed = await this.update(account, records => {
-      const index = records.findIndex(entry => entry.id === id);
-      if (index < 0) return;
-      return records.splice(index, 1)[0];
-    });
-    if (!removed) return false;
-    const folder = this.folder(account);
-    for (const question of removed.questions.filter(entry => entry.hasAudio)) {
-      await fs.rm(this.audioFile(folder, id, question.id), { force: true });
-    }
-    return true;
-  }
-
   export(account, id, destination) {
-    return this.enqueue(async () => {
-      const folder = this.folder(account);
-      const record = (await this.read(folder)).find(entry => entry.id === id);
-      if (!record) throw new Error('找不到该面试记录');
+    return this.run(account, async (db, folder) => {
+      const record = db.get(id);
       const zip = new JSZip();
       const elapsed = record.elapsedSeconds ?? (record.endedAt
         ? Math.max(0, Math.floor((Date.parse(record.endedAt) - Date.parse(record.startedAt)) / 1000)) : null);
@@ -148,11 +242,9 @@ class InterviewRecords {
       for (const [index, question] of record.questions.entries()) {
         const number = 'Q' + String(index + 1).padStart(3, '0');
         sections.push('## ' + number, question.text || '录音片段', question.answer || '暂无回答');
-        if (!question.hasAudio) continue;
-        const file = this.audioFile(folder, id, question.id);
-        try { await fs.access(file); }
-        catch (error) {
-          if (error.code !== 'ENOENT') throw error;
+        const file = audioLocation(folder, id, question.id, question.audioPath);
+        if (!file) continue;
+        if (!await fileInfo(file)) {
           sections.push('本题录音缺失');
           continue;
         }

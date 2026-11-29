@@ -34,6 +34,7 @@ test('实际主进程 Skill IPC 只改风格，四种内置与自定义规则真
     const chunks = []; for await (const part of request) chunks.push(part);
     const fixture = {
       '/v1/account/login': { token: 'ims_skill_test' },
+      '/v1/account/me': { user_id: '00000000-0000-4000-8000-000000000001', created_at: '2026-01-01T00:00:00Z' },
       '/v1/account/balance': { gift_seconds: 600, paid_seconds: 0 },
       '/v1/interviews/start': { interview_session_id: 'skill-interview', last_heartbeat_seq: 0 },
     }[request.url];
@@ -70,7 +71,7 @@ test('实际主进程 Skill IPC 只改风格，四种内置与自定义规则真
     async loadURL() {}
   }
   const electron = {
-    app: { setName() {}, setPath() {}, on() {}, getVersion: () => 'test', quit() {}, whenReady: () => ({ then(action) { ready = Promise.resolve().then(action); return ready; } }) },
+    app: { setName() {}, setPath() {}, requestSingleInstanceLock: () => true, on() {}, getVersion: () => 'test', quit() {}, whenReady: () => ({ then(action) { ready = Promise.resolve().then(action); return ready; } }) },
     BrowserWindow: Window, ipcMain: { handle: (name, callback) => handlers.set(name, callback) },
     protocol: { registerSchemesAsPrivileged() {}, handle() {} }, net: {}, desktopCapturer: {}, Menu: { setApplicationMenu() {} },
     session: { defaultSession: { setPermissionCheckHandler() {}, setPermissionRequestHandler() {}, setDisplayMediaRequestHandler() {} } },

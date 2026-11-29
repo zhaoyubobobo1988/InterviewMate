@@ -148,7 +148,8 @@ test('掉线时仍能复盘本机记录，重新验证后恢复在线功能', as
     },
     async getServiceStatus() { healthChecks++; return { asr: true, answer: true }; },
     async startInterview() { assert.fail('断线期间不应开场'); },
-    async listInterviewRecords() { return { entries, storageBytes: 120 }; },
+    async listInterviewRecords() { return { entries: entries.map(({ questions, ...entry }) => ({ ...entry, questionCount: questions.length })), storageBytes: 120 }; },
+    async getInterviewRecord(id) { assert.equal(id, 'scene'); return record; },
     async getInterviewAudio(id, questionId) { assert.deepEqual([id, questionId], ['scene', 'one']); return new Uint8Array(120); },
     async exportInterviewRecord(id) { assert.equal(id, 'scene'); return '面试记录.zip'; },
     async removeInterviewRecord(id) { assert.equal(id, 'scene'); entries = []; return true; },
@@ -177,6 +178,54 @@ test('掉线时仍能复盘本机记录，重新验证后恢复在线功能', as
   assert.equal(healthChecks, 1);
   assert.equal(elements.get('capture').disabled, false);
   assert.equal(elements.get('kb-server-fields').disabled, false);
+});
+
+test('面试记录按场次折叠，选题切换详情，忽略已收起场次迟到的读取结果', async () => {
+  const recent = { id: 'recent', startedAt: 1000, questions: [
+    { id: 'one', text: '介绍项目', answer: '项目概况' },
+    { id: 'two', text: '如何衡量效果', answer: '对比前后数据' },
+  ] };
+  const older = { id: 'older', startedAt: 0, questions: [{ id: 'one', text: '讲一次团队合作' }] };
+  let resolveOlder;
+  const olderResult = new Promise(resolve => { resolveOlder = resolve; });
+  const reads = [];
+  const { context, elements } = await workspace({
+    async listInterviewRecords() {
+      return { entries: [recent, older].map(({ questions, ...entry }) => ({ ...entry, questionCount: questions.length })), storageBytes: 120 };
+    },
+    async getInterviewRecord(id) {
+      reads.push(id);
+      return id === recent.id ? recent : olderResult;
+    },
+  });
+  await vm.runInContext("showBusiness({ username: 'student' }); openInterviewHistory()", context);
+  const [recentScene, olderScene] = elements.get('history-list').children;
+  const [recentToggle, recentQuestions] = recentScene.children;
+  const [olderToggle, olderQuestions] = olderScene.children;
+  assert.deepEqual(reads, ['recent']);
+  assert.equal(recentToggle.attributes['aria-expanded'], 'true');
+  assert.equal(recentToggle.attributes['aria-controls'], recentQuestions.id);
+  assert.equal(olderQuestions.hidden, true);
+  assert.deepEqual(recentQuestions.children.map(button => button.textContent), ['介绍项目', '如何衡量效果']);
+  recentQuestions.children[1].onclick();
+  assert.equal(recentQuestions.children[1].attributes['aria-current'], 'true');
+  assert.equal(elements.get('history-session-id').textContent, 'recent');
+  assert.equal(elements.get('history-question').textContent, '如何衡量效果');
+  assert.equal(elements.get('history-answer').children[0].children[0], '对比前后数据');
+
+  const opening = olderToggle.onclick();
+  assert.equal(recentQuestions.hidden, true);
+  assert.equal(olderToggle.attributes['aria-expanded'], 'true');
+  await olderToggle.onclick();
+  resolveOlder(older);
+  await opening;
+  assert.equal(olderQuestions.hidden, true);
+  assert.equal(olderQuestions.children.length, 0);
+  assert.equal(elements.get('history-detail').hidden, true);
+  await olderToggle.onclick();
+  assert.deepEqual(olderQuestions.children.map(button => button.textContent), ['讲一次团队合作']);
+  assert.equal(elements.get('history-session-id').textContent, 'older');
+  assert.equal(elements.get('history-detail').hidden, false);
 });
 
 test('一键开场先检查两路音源，拒绝开场时关闭已打开的设备', async () => {

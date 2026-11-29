@@ -61,16 +61,17 @@ body:has(#entitlements:not([hidden])) {
 }
 
 #workbench-main :is(.panel, .capture-bar, .skill-card, .skill-preview, .kb-settings, .kb-content,
-  .settings-extra, .history-detail, .campus-panel, .ledger-panel) {
+  .settings-extra, .history-tree, .history-detail, .campus-panel, .ledger-panel) {
   backdrop-filter: blur(5px);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / .50), 0 6px 20px rgb(73 55 35 / .04);
 }
-#workbench-main :is(.settings-extra, .history-detail) {
+#workbench-main :is(.settings-extra, .history-tree, .history-detail) {
   padding: 20px 24px;
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--surface);
 }
+#workbench-main .history-tree { padding: 8px; }
 #workbench-main :is(.connection-strip, .connection-note, .diagnostics, .description, .field-note,
   .empty-state p, .panel-footer, .kb-privacy, .skill-card-description, .skill-card-footer, .muted) {
   color: var(--muted);

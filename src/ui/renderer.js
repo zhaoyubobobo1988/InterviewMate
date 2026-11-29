@@ -22,7 +22,7 @@ let answerSkills = [], customSystemPrompt = '';
 const automaticAnswers = new Map();
 const answerCards = new Map();
 let selectedAnswer;
-let historyRecord, historyQuestion, historyAudioUrl, historyRequest = 0;
+let historySession, historyRecord, historyQuestion, historyAudioUrl, historyRequest = 0;
 
 function updateStopButton() { $('stop-answer').disabled = !answering && !automaticAnswers.size; }
 
@@ -255,7 +255,12 @@ function showBusiness(value) {
     void refreshWorkspaceServices();
     if ($('knowledge').hidden === false) void window.KnowledgeUI.refreshServerDocuments();
   }
-  if (wasSignedIn && !signedIn) openCampusAccess();
+  if (wasSignedIn && !signedIn) {
+    ++historyRequest;
+    clearHistorySelection();
+    $('history-list').replaceChildren();
+    openCampusAccess();
+  }
 }
 async function businessAction(action, onError = error => toast(error.message)) {
   if (businessBusy) return false;
@@ -710,57 +715,104 @@ function clearHistoryAudio() {
 function showHistoryQuestion(question) {
   clearHistoryAudio();
   historyQuestion = question;
+  $('history-detail').scrollTop = 0;
   $('history-question').textContent = question?.text || (question ? '录音片段' : '本场暂无问题');
   renderAnswerText($('history-answer'), question?.answer || (question ? '暂无回答' : ''));
   $('history-audio-actions').hidden = !question?.hasAudio;
-  for (const button of $('history-questions').children) button.setAttribute('aria-current', String(button.dataset.question === question?.id));
+  for (const button of historySession.questions.children) button.setAttribute('aria-current', String(button.dataset.question === question?.id));
 }
-function showHistoryRecord(record) {
-  historyRecord = record;
-  $('history-detail').hidden = !record;
-  $('history-questions').replaceChildren();
-  for (const button of $('history-list').children) button.setAttribute('aria-current', String(button.dataset.record === record?.id));
-  if (!record) { clearHistoryAudio(); return; }
-  $('history-title').textContent = new Date(record.startedAt).toLocaleString('zh-CN') + (record.chargedSeconds === undefined ? ' · 结算待确认' : ' · 扣时 ' + durationText(record.chargedSeconds));
-  $('history-remove').disabled = business.interview?.interview_session_id === record.id;
-  for (const question of record.questions) {
-    const button = document.createElement('button');
-    button.className = 'button secondary'; button.type = 'button'; button.dataset.question = question.id;
-    button.textContent = question.text || '录音片段';
-    button.onclick = () => showHistoryQuestion(question);
-    $('history-questions').append(button);
+function clearHistorySelection() {
+  if (historySession) {
+    historySession.toggle.setAttribute('aria-expanded', 'false');
+    historySession.questions.hidden = true;
+    historySession.questions.replaceChildren();
   }
-  showHistoryQuestion(record.questions[0]);
+  historySession = historyRecord = historyQuestion = undefined;
+  $('history-detail').hidden = true;
+  clearHistoryAudio();
+}
+async function toggleHistorySession(session, questionId) {
+  const check = ++historyRequest;
+  const wasExpanded = historySession === session;
+  clearHistorySelection();
+  if (wasExpanded) return;
+  historySession = session;
+  session.toggle.setAttribute('aria-expanded', 'true');
+  session.questions.hidden = false;
+  const status = document.createElement('p');
+  status.className = 'history-question-status';
+  status.setAttribute('role', 'status');
+  status.textContent = '正在读取本场问题…';
+  session.questions.replaceChildren(status);
+  try {
+    const record = await window.workbench.getInterviewRecord(session.id);
+    if (check !== historyRequest) return;
+    historyRecord = record;
+    $('history-title').textContent = new Date(record.startedAt).toLocaleString('zh-CN') + (record.chargedSeconds === undefined ? ' · 结算待确认' : ' · 扣时 ' + durationText(record.chargedSeconds));
+    $('history-session-id').textContent = record.id;
+    $('history-remove').disabled = business.interview?.interview_session_id === record.id;
+    session.questions.replaceChildren();
+    for (const question of record.questions) {
+      const button = document.createElement('button');
+      button.className = 'button quiet'; button.type = 'button'; button.dataset.question = question.id;
+      button.textContent = button.title = question.text || '录音片段';
+      button.onclick = () => showHistoryQuestion(question);
+      session.questions.append(button);
+    }
+    showHistoryQuestion(record.questions.find(question => question.id === questionId) || record.questions[0]);
+    $('history-detail').hidden = false;
+  } catch (error) { if (check === historyRequest) status.textContent = error.message; }
 }
 async function openInterviewHistory() {
+  const selectedId = historySession?.id, questionId = historyQuestion?.id;
   const check = ++historyRequest;
   const status = $('history-status'), list = $('history-list');
+  clearHistorySelection();
+  list.replaceChildren();
+  list.hidden = true;
   $('history-space').hidden = true;
   status.textContent = '正在读取面试记录…';
   try {
     const { entries, storageBytes, warning } = await window.workbench.listInterviewRecords();
     if (check !== historyRequest) return;
-    list.replaceChildren();
-    for (const record of entries) {
-      const button = document.createElement('button');
-      button.className = 'button secondary'; button.type = 'button'; button.dataset.record = record.id;
-      button.textContent = new Date(record.startedAt).toLocaleString('zh-CN') + ' · ' + record.questions.length + ' 题';
-      button.onclick = () => showHistoryRecord(record);
-      list.append(button);
+    let selected;
+    for (const [index, record] of entries.entries()) {
+      const group = document.createElement('div');
+      const questions = document.createElement('div');
+      questions.className = 'history-session-questions';
+      questions.id = `history-session-questions-${index}`;
+      questions.hidden = true;
+
+      const toggle = document.createElement('button');
+      toggle.className = 'history-session-toggle'; toggle.type = 'button';
+      toggle.setAttribute('aria-expanded', 'false');
+      toggle.setAttribute('aria-controls', questions.id);
+      const date = document.createElement('span');
+      date.textContent = new Date(record.startedAt).toLocaleString('zh-CN');
+      const count = document.createElement('span');
+      count.className = 'history-session-count'; count.textContent = record.questionCount + ' 题';
+      toggle.append(date, count);
+      group.append(toggle, questions);
+      list.append(group);
+
+      const session = { id: record.id, toggle, questions };
+      toggle.onclick = () => toggleHistorySession(session);
+      if (!selected || record.id === selectedId) selected = session;
     }
+    list.hidden = !entries.length;
     const size = storageBytes < 1024 ? storageBytes + ' B' : storageBytes < 1024 ** 2
       ? (storageBytes / 1024).toFixed(1) + ' KiB' : (storageBytes / 1024 ** 2).toFixed(1) + ' MiB';
     $('history-space').textContent = '本账号记录占用 ' + size;
     $('history-space').hidden = false;
     status.textContent = warning || (entries.length ? '' : '暂无面试记录');
-    showHistoryRecord(entries.find(record => record.id === historyRecord?.id) || entries[0]);
+    if (selected) await toggleHistorySession(selected, selected.id === selectedId ? questionId : undefined);
   } catch (error) { if (check === historyRequest) status.textContent = error.message; }
 }
 $('history-play').onclick = async () => {
   const record = historyRecord, question = historyQuestion;
   try {
     const bytes = await window.workbench.getInterviewAudio(record.id, question.id);
-    if (historyRecord !== record || historyQuestion !== question) return;
+    if ($('interview-history').hidden || historyRecord !== record || historyQuestion !== question) return;
     clearHistoryAudio();
     historyAudioUrl = URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }));
     const audio = $('history-audio');

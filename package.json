@@ -32,6 +32,6 @@
     "nsis": { "perMachine": false, "deleteAppDataOnUninstall": false }
   },
   "engines": {
-    "node": ">=22.3.0"
+    "node": "^22.16.0 || >=24.0.0"
   }
 }

@@ -35,7 +35,10 @@ const assets = new Set([
 protocol.registerSchemesAsPrivileged([{ scheme: 'workbench', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
 mkdirSync(path.join(dataDirectory, 'electron'), { recursive: true });
 app.setPath('userData', path.join(dataDirectory, 'electron'));
+const primaryInstance = app.requestSingleInstanceLock();
+if (!primaryInstance) app.quit();
 let window, config, sharedConfig, knowledge, business, serverAnswers, fetchService, preferenceKey;
+app.on('second-instance', () => { window?.show(); window?.focus(); });
 const records = new InterviewRecords(path.join(dataDirectory, 'interview-records'));
 const preferences = new AccountPreferences(path.join(dataDirectory, 'account-preferences.json'));
 const diagnostics = [];
@@ -151,7 +154,7 @@ function emit(value) {
 
 function rememberRecord(account, work) {
   work.catch(error => {
-    const warning = ['ENOSPC', 'EDQUOT'].includes(error.code)
+    const warning = ['ENOSPC', 'EDQUOT'].includes(error.code) || error.errcode === 13
       ? '本地磁盘空间不足，部分面试记录未能保存，请清理空间。'
       : '部分面试记录未能保存，请检查本地目录';
     if (recordsWarnings.get(account) !== warning) {
@@ -162,7 +165,7 @@ function rememberRecord(account, work) {
   });
 }
 
-app.whenReady().then(async () => {
+if (primaryInstance) app.whenReady().then(async () => {
   let campus;
   if (demoMode) {
     const { startLocalHttpsDemo } = require('../scripts/local-https.cjs');
@@ -289,9 +292,10 @@ app.whenReady().then(async () => {
   });
   handle('records:list', async () => {
     const { account } = business;
-    const [entries, storageBytes] = await Promise.all([records.snapshot(account), records.storageBytes(account)]);
-    return { entries, storageBytes, warning: recordsWarnings.get(account) };
+    const result = await records.list(account);
+    return { ...result, warning: [result.warning, recordsWarnings.get(account)].filter(Boolean).join(' ') };
   });
+  handle('records:get', id => records.get(business.account, id));
   handle('records:audio', ({ id, questionId }) => records.audio(business.account, id, questionId));
   handle('records:save-audio', async ({ id, questionId }) => {
     const wav = await records.audio(business.account, id, questionId);
@@ -404,7 +408,7 @@ app.whenReady().then(async () => {
     try {
       rememberRecord(account, records.updateQuestion(account, provider.interviewId, { id: input.id }, pcmToWav(pcm)));
       const result = await transcribeResult(provider, pcm, controller.signal, input.id, fetchService);
-      rememberRecord(account, records.updateQuestion(account, provider.interviewId, { id: input.id, text: result.text }));
+      rememberRecord(account, records.updateQuestion(account, provider.interviewId, { id: input.id, transcript: result.text }));
       return { text: result.text, requestId: result.request_id, elapsedMs: Math.round(performance.now() - start) };
     } finally { asrControllers.delete(controller); }
   });
@@ -418,17 +422,23 @@ app.whenReady().then(async () => {
     const context = answerContext(Boolean(provider.interviewId));
     const account = business.account;
     const question = input.question.trim();
-    let answer = '';
+    let answer = '', doneEvent, archived = false;
     const controller = new AbortController();
     const publishEvent = timedEvents(controller, id);
-    const rememberAnswer = status => rememberRecord(account, records.updateQuestion(account, provider.interviewId, { id, text: question, answer, status }));
+    const rememberAnswer = status => {
+      if (archived) return;
+      archived = true;
+      rememberRecord(account, records.updateQuestion(account, provider.interviewId, { id, text: question, answer, status }));
+    };
+    controller.signal.addEventListener('abort', () => rememberAnswer('cancelled'), { once: true });
     answerControllers.set(id, controller);
     serverAnswers.answer(provider, context, question, event => {
+      if (event.type === 'done') { doneEvent = event; return; }
       if (event.type === 'delta') answer += event.delta;
       publishEvent(event);
     }, controller.signal,
       { question_id: id, request_id: requestId }, config.practice.serverKnowledge)
-      .then(() => rememberAnswer('done'))
+      .then(() => { rememberAnswer('done'); publishEvent(doneEvent); })
       .catch(error => {
         const type = controller.signal.aborted ? 'cancelled' : 'error';
         rememberAnswer(type);
@@ -477,4 +487,4 @@ app.whenReady().then(async () => {
   void refreshUpdate(campus);
   console.log(demoMode ? '本机 HTTPS 演示已就绪。' : '面试助理已启动；未配置接口时不会请求外部 AI 或 ASR 服务。');
 }).catch(error => { console.error(error.message); dialog.showErrorBox('面试助理启动失败', error.message); app.quit(); });
-app.on('window-all-closed', () => app.quit());
+app.on('window-all-closed', () => { void records.drain().then(() => app.quit()); });

@@ -50,6 +50,16 @@ async function deviceCredential(file) {
   return value;
 }
 
+async function accountIdentity(fetchService, { baseUrl, token }) {
+  const profile = await request(fetchService, baseUrl, '/account/me', { token });
+  const { user_id, created_at } = profile;
+  if (typeof user_id !== 'string' || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(user_id) ||
+      typeof created_at !== 'string' || !Number.isFinite(Date.parse(created_at))) {
+    throw new Error('校内服务未返回完整账号标识');
+  }
+  return { userId: user_id.toLowerCase(), createdAt: created_at };
+}
+
 class BusinessSession {
   constructor(deviceFile, onChange, safeStorage, fetchService = fetch) {
     this.deviceFile = deviceFile;
@@ -93,7 +103,14 @@ class BusinessSession {
       throw Object.assign(new Error('本机保存的登录状态无法读取，请重新登录', { cause }), { code: 'saved_session_unreadable' });
     }
     if (account.baseUrl !== baseUrl) return this.state();
-    try { this.balance = await request(this.fetchService, baseUrl, '/account/balance', { token: account.token }); }
+    try {
+      const [identity, balance] = await Promise.all([
+        accountIdentity(this.fetchService, account),
+        request(this.fetchService, baseUrl, '/account/balance', { token: account.token }),
+      ]);
+      Object.assign(account, identity);
+      this.balance = balance;
+    }
     catch (error) {
       if (error.code === 'invalid_session') await fs.rm(this.sessionFile, { force: true });
       throw error;
@@ -120,7 +137,8 @@ class BusinessSession {
       body: { username, password, device_credential: await deviceCredential(this.deviceFile), device_name: hostname().slice(0, 128) },
     });
     if (typeof result.token !== 'string' || !result.token.startsWith('ims_')) throw new Error('业务服务未返回有效登录令牌');
-    this.account = { baseUrl, username: username.trim(), token: result.token };
+    const account = { baseUrl, username: username.trim(), token: result.token };
+    this.account = { ...account, ...await accountIdentity(this.fetchService, account) };
     await this.rememberAccount();
     this.publish();
     return this.refreshBalance();
@@ -129,7 +147,8 @@ class BusinessSession {
   async rememberAccount() {
     const staged = `${this.sessionFile}.${randomUUID()}.tmp`;
     try {
-      const encrypted = await this.safeStorage.encryptStringAsync(JSON.stringify(this.account));
+      const { baseUrl, username, token } = this.account;
+      const encrypted = await this.safeStorage.encryptStringAsync(JSON.stringify({ baseUrl, username, token }));
       await fs.writeFile(staged, encrypted, { mode: 0o600 });
       await fs.rename(staged, this.sessionFile);
     } catch {

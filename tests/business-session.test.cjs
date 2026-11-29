@@ -15,6 +15,8 @@ test('校内会话重启后重新验证，连接失败保留，明确失效或�
     await fs.rmdir(directory);
   });
   const token = 'ims_test-session';
+  const userId = '00000000-0000-4000-8000-000000000003';
+  const createdAt = '2026-01-01T00:00:00Z';
   const code = value => Buffer.from(value).map(byte => byte ^ 0xaf);
   const storage = {
     async encryptStringAsync(value) { return code(value); },
@@ -30,6 +32,8 @@ test('校内会话重启后重新验证，连接失败保留，明确失效或�
       response.end(JSON.stringify({ token }));
     } else if (request.headers.authorization !== `Bearer ${token}`) {
       response.writeHead(401).end('{"detail":{"code":"invalid_session"}}');
+    } else if (request.url === '/v1/account/me') {
+      response.end(JSON.stringify({ user_id: userId, created_at: createdAt }));
     } else if (request.url === '/v1/account/balance') {
       const balance = { gift_seconds: 60, paid_seconds: 0 };
       const failure = { detail: { code: balanceStatus === 401 ? 'invalid_session' : 'temporarily_unavailable' } };
@@ -64,6 +68,8 @@ test('校内会话重启后重新验证，连接失败保留，明确失效或�
   await session().login(endpoint, credentials);
   const restored = session();
   assert.equal((await restored.restore(endpoint)).balance.gift_seconds, 60);
+  assert.equal(restored.account.userId, userId);
+  assert.equal(restored.account.createdAt, createdAt);
   balanceStatus = 503;
   await assert.rejects(restored.refreshBalance(), { code: 'temporarily_unavailable' });
   assert.equal(restored.state().username, credentials.username);

@@ -36,7 +36,10 @@ function withJson(response, status, value) {
 
 function createMockCampus() {
   const entry = (kind, seconds) => ({ entry_kind: kind, gift_delta_seconds: seconds, paid_delta_seconds: 0, created_at: new Date().toISOString() });
-  const accounts = new Map([[demoUser.username, { password: demoUser.password, gift: 300, ledger: [entry('gift', 300)] }]]);
+  const newAccount = (password, gift) => ({
+    user_id: randomUUID(), created_at: new Date().toISOString(), password, gift, ledger: gift ? [entry('gift', gift)] : [],
+  });
+  const accounts = new Map([[demoUser.username, newAccount(demoUser.password, 300)]]);
   const sessions = new Map();
 
   async function handle(request, response) {
@@ -49,7 +52,7 @@ function createMockCampus() {
     if (post && route === '/v1/account/register') {
       const { username, password } = await json(request);
       if (accounts.has(username)) return fail(409, 'username_taken');
-      accounts.set(username, { password, gift: 0, ledger: [] });
+      accounts.set(username, newAccount(password, 0));
       return send(201, { username });
     }
     if (post && route === '/v1/account/login') {
@@ -64,7 +67,9 @@ function createMockCampus() {
     const session = sessions.get(auth);
     if (!session) return fail(401, 'invalid_session');
     const { account } = session;
-    if (route === '/v1/account/me') return send(200, { username: session.username });
+    if (route === '/v1/account/me') return send(200, {
+      username: session.username, user_id: account.user_id, created_at: account.created_at,
+    });
     if (route === '/v1/account/balance') return send(200, { gift_seconds: account.gift, paid_seconds: 0 });
     if (route === '/v1/answers/health') return send(200, { ready: true });
     if (route === '/v1/account/ledger') {

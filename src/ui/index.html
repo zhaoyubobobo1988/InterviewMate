@@ -215,16 +215,20 @@
     <section id="interview-history" class="view" hidden>
       <header class="page-header"><h1>面试记录</h1><span id="history-space" class="field-note" hidden></span></header>
       <p id="history-status" role="status"></p>
-      <div id="history-list" class="history-list"></div>
-      <section id="history-detail" class="settings-section history-detail" hidden>
-        <div class="history-toolbar">
-          <h2 id="history-title"></h2>
-          <button id="history-export" type="button" class="button secondary">导出 ZIP</button>
-          <button id="history-remove" type="button" class="button quiet">删除记录</button>
-        </div>
-        <div class="history-review">
-          <nav id="history-questions" class="history-list" aria-label="本场问题"></nav>
-          <div>
+      <div class="history-layout">
+        <nav id="history-list" class="history-tree scroll-area" aria-label="面试场次" hidden></nav>
+        <section id="history-detail" class="settings-section history-detail scroll-area" aria-labelledby="history-title" hidden>
+          <div class="history-toolbar">
+            <div>
+              <h2 id="history-title"></h2>
+              <p class="history-id">场次 ID <code id="history-session-id"></code></p>
+            </div>
+            <div class="history-actions">
+              <button id="history-export" type="button" class="button secondary">导出 ZIP</button>
+              <button id="history-remove" type="button" class="button quiet">删除记录</button>
+            </div>
+          </div>
+          <div class="history-review">
             <h3 id="history-question"></h3>
             <div id="history-answer" class="answer-body"></div>
             <audio id="history-audio" controls hidden></audio>
@@ -233,8 +237,8 @@
               <button id="history-save-audio" type="button" class="button quiet">下载本题录音</button>
             </div>
           </div>
-        </div>
-      </section>
+        </section>
+      </div>
     </section>
     <section id="entitlements" class="view" hidden>
       <header class="page-header"><h1>额度管理</h1></header>
