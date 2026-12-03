@@ -238,9 +238,29 @@ test('服务端错误和截断保持可见；取消实际关闭 HTTP 流', async
   await disconnected;
 });
 
+test('收到开始事件后连接中断，客户端报告读流错误', async t => {
+  let stream;
+  const provider = await server(t, (_req, res) => {
+    stream = res;
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.write(sse({ type: 'start' }));
+  });
+  const response = await fetch(provider.baseUrl);
+  await assert.rejects(readEvents(response, event => {
+    assert.equal(event.type, 'start');
+    stream.destroy();
+  }), error => {
+    assert.equal(error.code, 'answer_stream_interrupted');
+    assert.equal(error.message, '回答流连接中断');
+    assert(error.cause?.cause?.code);
+    return true;
+  });
+});
+
 test('主进程分别提交转写和回答，按题停止一条回答', { timeout: 10000 }, async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'answers-main-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const diagnosticsFile = path.join(root, 'diagnostics.json');
   let contextCount = 0, audioCount = 0;
   const active = new Map();
   let notifyStreams;
@@ -281,7 +301,7 @@ test('主进程分别提交转写和回答，按题停止一条回答', { timeou
     assert.equal(data.request_id, 'asr-' + data.question_id);
     assert.equal(data.question, 'Redis 缓存？');
     res.setHeader('Content-Type', 'text/event-stream');
-    res.write(sse({ type: 'queued', question: data.question, question_id: data.question_id }));
+    res.write(sse({ type: 'queued', question: data.question, question_id: data.question_id, answer_request_id: 'answer-' + data.question_id }));
     active.set(data.question_id, res);
     if (active.size === 2) notifyStreams();
   });
@@ -311,7 +331,10 @@ test('主进程分别提交转写和回答，按题停止一条回答', { timeou
     BrowserWindow: Window, ipcMain: { handle: (name, callback) => handlers.set(name, callback) }, protocol: { registerSchemesAsPrivileged() {}, handle() {} },
     session: { defaultSession: { setPermissionCheckHandler() {}, setPermissionRequestHandler() {}, setDisplayMediaRequestHandler() {} } }, Menu: { setApplicationMenu() {} },
     safeStorage: { async encryptStringAsync() { return Buffer.from('encrypted test session'); } },
-    dialog: { showErrorBox(_title, message) { throw new Error(message); } },
+    dialog: {
+      async showSaveDialog() { return { filePath: diagnosticsFile }; },
+      showErrorBox(_title, message) { throw new Error(message); },
+    },
   };
   vm.runInNewContext(await fs.readFile(path.join(__dirname, '../src/main.cjs'), 'utf8'), {
     require: name => name === 'electron' ? electron : name.startsWith('./') ? require(`../src/${name.slice(2)}`) : require(name),
@@ -338,8 +361,14 @@ test('主进程分别提交转写和回答，按题停止一条回答', { timeou
   await stopped;
   assert.deepEqual(events.filter(item => item.type === 'cancelled').map(item => item.id), ['one']);
   assert.equal(active.get('two').destroyed, false);
-  active.get('two').end(sse({ type: 'done', question_id: 'two' }));
+  // The terminal event finishes this question even while the HTTP connection is still open.
+  active.get('two').write(sse({ type: 'done', question_id: 'two' }));
   await answered;
+  await handlers.get('diagnostics:export')(event);
+  const diagnostic = JSON.parse(await fs.readFile(diagnosticsFile, 'utf8')).events.find(item => item.operation === 'answer:stream');
+  assert.equal(diagnostic.status, 'ok');
+  assert.equal(diagnostic.answerRequestId, 'answer-two');
+  assert(diagnostic.totalMs >= diagnostic.queuedMs);
   assert.equal((await handlers.get('config:get')(event)).config.asr.hasKey, true);
   await handlers.get('business:end')(event);
   const history = await handlers.get('records:get')(event, 'answer-interview');

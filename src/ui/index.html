@@ -129,12 +129,9 @@
         <button id="workspace-overview-toggle" class="button quiet" type="button" aria-controls="workspace-overview" aria-expanded="true">收起顶部</button>
       </section>
       <div class="workspace-grid">
-        <section class="panel transcript-panel">
-          <nav id="question-navigation" class="question-navigation" aria-label="问题列表" hidden>
-            <h2>问题列表</h2><div id="question-list"></div>
-          </nav>
-          <div class="panel-header"><h2>识别记录 <span id="segment-count">0</span></h2><span id="segmentation-mode" class="muted" role="status">按停顿分句</span></div>
-          <div id="segments" class="scroll-area"><div id="transcript-empty" class="empty-state"><svg viewBox="0 0 48 48" aria-hidden="true"><rect x="18" y="7" width="12" height="23" rx="6"/><path d="M12 23a12 12 0 0024 0M24 35v7M18 42h12"/></svg><h3>先听一个问题</h3><p>点击「开始面试」后自动采音，识别文字会出现在这里。</p></div></div>
+        <section class="panel transcript-panel" aria-labelledby="transcript-heading">
+          <div class="panel-header"><h2 id="transcript-heading">识别与提问 <span id="segment-count">0</span></h2><span id="segmentation-mode" class="muted" role="status">按停顿分句</span></div>
+          <div id="segments" class="scroll-area" role="region" aria-label="识别与提问列表" tabindex="0"><div id="transcript-empty" class="empty-state"><svg viewBox="0 0 48 48" aria-hidden="true"><rect x="18" y="7" width="12" height="23" rx="6"/><path d="M12 23a12 12 0 0024 0M24 35v7M18 42h12"/></svg><h3>先听一个问题</h3><p>点击「开始面试」后自动采音，识别文字会出现在这里。</p></div></div>
           <div class="panel-footer">16 kHz · 单声道 · 每帧 100 ms</div>
         </section>
         <section class="panel answer-panel">

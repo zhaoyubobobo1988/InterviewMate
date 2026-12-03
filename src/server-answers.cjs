@@ -13,7 +13,7 @@ async function checked(response) {
 async function readEvents(response, onEvent) {
   if (!response.headers.get('content-type')?.includes('text/event-stream')) throw new Error('回答服务未返回 SSE 流');
   const decoder = new TextDecoder();
-  let buffer = '', complete = false;
+  let buffer = '';
   function event(block) {
     const data = block.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
     if (!data) return;
@@ -23,26 +23,36 @@ async function readEvents(response, onEvent) {
       error.code = value.code;
       throw error;
     }
-    if (complete) throw new Error('回答完成后收到了额外事件');
-    if (value.type === 'done') complete = true;
     onEvent(value);
+    return value.type === 'done';
   }
   const reader = response.body.getReader();
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      const { done, value } = await reader.read().catch(cause => {
+        if (cause.name === 'AbortError') throw cause;
+        const error = new Error('回答流连接中断', { cause });
+        error.code = 'answer_stream_interrupted';
+        throw error;
+      });
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
       let match;
       while ((match = /\r?\n\r?\n/.exec(buffer))) {
-        event(buffer.slice(0, match.index));
+        if (event(buffer.slice(0, match.index))) return;
         buffer = buffer.slice(match.index + match[0].length);
       }
     }
     buffer += decoder.decode();
-    if (buffer.trim()) event(buffer);
-    if (!complete) throw new Error('回答流提前结束，未收到完成标记');
-  } finally { await reader.cancel(); reader.releaseLock(); }
+    if (buffer.trim() && event(buffer)) return;
+    const error = new Error('回答流提前结束，未收到完成标记');
+    error.code = 'answer_stream_incomplete';
+    throw error;
+  } finally {
+    // A stream that already errored can reject cancellation with the same error.
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
 }
 
 class ServerAnswers {

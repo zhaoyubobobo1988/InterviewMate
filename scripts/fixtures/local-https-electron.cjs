@@ -55,23 +55,42 @@ async function runInterview() {
     && endButton.textContent === '结束面试' && endButton.getClientRects().length > 0 && !endButton.disabled;
   const started = (await api.getConfig()).business;
   const sidebarLogoutDisabled = document.getElementById('sidebar-logout').disabled;
-  const id = 'https-demo-question';
+  const autoAskEnabled = document.getElementById('auto-ask').checked;
+  if (!autoAskEnabled) throw new Error('有旧版关闭记录的账号仍应默认自动提问');
+  const privacy = document.getElementById('window-privacy');
+  privacy.checked = true;
+  await privacy.onchange();
+  if (!privacy.checked) throw new Error('窗口隐私未开启');
   const pcm = new Int16Array(16000).buffer;
-  const transcription = await api.transcribe(pcm, { id });
   const deltas = [];
-  let unsubscribe;
+  let id, unsubscribe;
   const done = new Promise((resolve, reject) => {
     unsubscribe = api.onAnswer(event => {
-      if (event.id !== id) return;
+      id ??= event.id;
       if (event.type === 'delta') deltas.push(event.delta);
       if (event.type === 'done') resolve();
       if (event.type === 'error' || event.type === 'cancelled') reject(new Error(event.message || '回答失败'));
     });
   });
   try {
-    await api.ask(transcription.text, { id, requestId: transcription.requestId });
+    newSegment(pcm, 'microphone');
     await done;
   } finally { unsubscribe(); }
+  const transcript = document.querySelector('#segments .transcript-item');
+  const transcription = transcript.querySelector('p').textContent;
+  transcript.querySelector('button').click();
+  const selectedExistingAnswer = answerCards.size === 1 && selectedAnswer?.id === id;
+  const recognitionList = document.getElementById('segments');
+  for (let i = 0; i < 24; i++) {
+    const record = transcriptCard('microphone', 32000);
+    showTranscription(record, { text: '请比较事务隔离、索引和查询计划在不同数据库中的表现。'.repeat(5), elapsedMs: 20 }, `layout-${i}`);
+  }
+  const longText = recognitionList.firstElementChild.querySelector('p');
+  const range = document.createRange();
+  range.selectNodeContents(longText);
+  const fullRecognitionList = recognitionList.scrollHeight > recognitionList.clientHeight
+    && range.getClientRects().length > 1 && longText.scrollWidth <= longText.clientWidth
+    && document.querySelectorAll('.transcript-panel .scroll-area').length === 1;
   await endButton.onclick();
   const result = (await api.getConfig()).business;
   const captureReset = !startButton.disabled && startLabel.textContent === '开始面试' && endButton.hidden;
@@ -85,7 +104,7 @@ async function runInterview() {
   const detail = document.getElementById('history-detail');
   const session = tree.querySelector('button[aria-expanded="true"]');
   const questions = document.getElementById(session.getAttribute('aria-controls'));
-  const historyExpanded = questions.querySelector('button[aria-current="true"]').textContent === transcription.text
+  const historyExpanded = questions.querySelector('button[aria-current="true"]').textContent === transcription
     && document.getElementById('history-session-id').textContent === history.id
     && document.getElementById('history-answer').textContent.includes('项目目标')
     && tree.getBoundingClientRect().right < detail.getBoundingClientRect().left;
@@ -94,7 +113,8 @@ async function runInterview() {
   await session.onclick();
   const historyReopened = !questions.hidden && !detail.hidden;
   return { locked, baseUrl, demoLabeled, managedConnection, savedPreferences, login, sidebarReady, sidebarOverview,
-    sidebarLedger, workspaceReady, hasHome, hasOldKey, ready, captureStarted, started, sidebarLogoutDisabled, transcription, deltas, result, captureReset,
+    sidebarLedger, workspaceReady, hasHome, hasOldKey, ready, captureStarted, started, sidebarLogoutDisabled,
+    transcription, deltas, selectedExistingAnswer, fullRecognitionList, result, captureReset,
     settledOverview, ledger, history, wavSize: wav.byteLength, historyExpanded, historyCollapsed, historyReopened };
 }
 
@@ -120,8 +140,10 @@ app.once('browser-window-created', (_event, window) => {
       assert.equal(result.captureStarted, true);
       assert(result.started.interview?.interview_session_id);
       assert.equal(result.sidebarLogoutDisabled, true);
-      assert.match(result.transcription.text, /项目/);
+      assert.match(result.transcription, /项目/);
       assert.equal(result.deltas.length, 2);
+      assert.equal(result.selectedExistingAnswer, true);
+      assert.equal(result.fullRecognitionList, true);
       assert.equal(result.result.settlement.charged_seconds, 2);
       assert.equal(result.result.balance.gift_seconds, 298);
       assert.equal(result.captureReset, true);
@@ -170,7 +192,7 @@ app.once('browser-window-created', (_event, window) => {
       assert.equal(zeroBalance.startDisabled, true);
       assert.match(zeroBalance.notice, /没有可用时长/);
       assert.equal(zeroBalance.sidebarTime, '0 秒');
-      console.log('PASS: 本机 HTTPS 登录、额度与退出登录共用弹卡、偏好保存、一键开场、转写、回答及结算。');
+      console.log('PASS: 本机 HTTPS 登录、开场、隐私打开时自动回答、识别与提问列表、历史及结算。');
       app.quit();
     } catch (error) {
       console.error(error);

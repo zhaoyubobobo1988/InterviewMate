@@ -61,7 +61,10 @@ async function accountResult(action) {
         config = { asr: { ...sharedConfig.asr, hotwords: '' }, practice: structuredClone(defaults.practice) };
         const saved = await preferences.load(key, legacy, defaults);
         if (!business.account || accountKey(business.account, demoMode) !== key) return { business: business.state() };
-        config = validateConfig({ asr: { ...sharedConfig.asr, hotwords: saved.hotwords }, practice: saved.practice });
+        config = validateConfig({
+          asr: { ...sharedConfig.asr, hotwords: saved.hotwords },
+          practice: { ...saved.practice, autoAsk: DEFAULT_CONFIG.practice.autoAsk },
+        });
         if (window.isContentProtected() !== (saved.windowPrivacy === true)) window.setContentProtection(saved.windowPrivacy === true);
         const opacity = typeof saved.windowOpacity === 'number' && saved.windowOpacity >= 0.2 && saved.windowOpacity <= 1 ? saved.windowOpacity : 1;
         if (window.getOpacity() !== opacity) window.setOpacity(opacity);
@@ -79,8 +82,8 @@ async function savePersonalSettings(next, windowPrivacy = window.isContentProtec
   if (business.account === account) config = next;
 }
 
-function logRequest(name, status) {
-  diagnostics.push({ time: new Date().toISOString(), operation: name, status });
+function logRequest(name, status, details) {
+  diagnostics.push({ time: new Date().toISOString(), operation: name, status, ...details });
   if (diagnostics.length > 150) diagnostics.shift();
 }
 
@@ -116,11 +119,20 @@ async function serverDocuments(provider, options = {}) {
 
 function timedEvents(controller, id) {
   const start = performance.now();
-  let firstMs;
+  let queuedMs, modelStartMs, firstMs, answerRequestId;
   return event => {
     if (controller.signal.aborted) return;
-    if (event.type === 'delta' && event.delta.trim() && firstMs === undefined) firstMs = Math.round(performance.now() - start);
-    emit({ ...event, id, firstMs, totalMs: Math.round(performance.now() - start) });
+    const totalMs = Math.round(performance.now() - start);
+    answerRequestId ??= event.answer_request_id;
+    if (event.type === 'queued') queuedMs = totalMs;
+    if (event.type === 'start') modelStartMs = totalMs;
+    if (event.type === 'delta' && event.delta.trim()) firstMs ??= totalMs;
+    if (event.type === 'done' || event.type === 'error') {
+      logRequest('answer:stream', event.type === 'done' ? 'ok' : 'failed', {
+        answerRequestId, queuedMs, modelStartMs, firstMs, totalMs, code: event.code, transportCode: event.transportCode,
+      });
+    }
+    emit({ ...event, id, firstMs, totalMs });
   };
 }
 
@@ -442,7 +454,11 @@ if (primaryInstance) app.whenReady().then(async () => {
       .catch(error => {
         const type = controller.signal.aborted ? 'cancelled' : 'error';
         rememberAnswer(type);
-        emit({ id, type, message: controller.signal.aborted ? '已停止生成' : error.message });
+        if (type === 'cancelled') emit({ id, type, message: '已停止生成' });
+        else publishEvent({
+          type, message: error.message, code: error.code ?? error.name,
+          transportCode: error.cause?.cause?.code ?? error.cause?.code,
+        });
       })
       .finally(() => answerControllers.delete(id));
     return { started: true };

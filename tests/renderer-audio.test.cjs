@@ -348,12 +348,22 @@ test('一键开场先检查两路音源，拒绝开场时关闭已打开的设�
   await setup(false);
 });
 
-test('回答向下追加，流式更新保留阅读位置，点击与滚动同步问题', async () => {
+test('在同一份识别列表定位回答，流式更新保留阅读位置', async () => {
   let answer;
   const { context, elements } = await workspace({ onAnswer(callback) { answer = callback; } });
-  vm.runInContext("config = { practice: { answerSkill: 'test' } }; answerSkills = [{id:'test', name:'测试'}]; openAutomaticAnswer('one'); openAutomaticAnswer('two');", context);
+  const questions = vm.runInContext(`
+    config = { practice: { answerSkill: 'test' } }; answerSkills = [{id:'test', name:'测试'}];
+    ['one', 'two'].map(id => {
+      const record = transcriptCard('microphone', 32000);
+      openAutomaticAnswer(id, record.ask);
+      showTranscription(record, { text: id, elapsedMs: 20 }, id);
+      return record.ask;
+    });
+  `, context);
   const area = elements.get('answers');
-  const questions = elements.get('question-list').children;
+  assert.equal(elements.get('segments').children.length, 2);
+  assert.equal(questions[0].textContent, '查看回答');
+  assert.equal(questions[1].attributes['aria-controls'], area.children[1].id);
   assert.equal(questions[0].attributes['aria-current'], 'true');
   area.scrollTop = 10;
   answer({ id: 'one', type: 'delta', delta: '**重点**\n- 第一条\n- 第二条' });
@@ -404,6 +414,16 @@ test('断句后提交一次转写，显示文字后再请求回答', async () =>
   assert.deepEqual(asked, [{ question: text, id, requestId: 'asr-1' }]);
   answer({ type: 'error', id, message: '回答服务忙' });
   assert.equal(elements.get('segments').children[0].children[1].textContent, text);
+
+  context.document.getElementById('auto-ask').checked = false;
+  vm.runInContext("newSegment(new Int16Array(1600).buffer, 'system')", context);
+  await Promise.all(vm.runInContext('transcriptionQueues.values()', context));
+  assert.equal(asked.length, 1);
+  const manual = elements.get('segments').children[0].children[2].children[1];
+  assert.equal(manual.textContent, '用这句提问');
+  manual.onclick();
+  assert.deepEqual(asked[1], { question: text, id: submitted[1].id, requestId: 'asr-1' });
+  assert.equal(manual.textContent, '查看回答');
 });
 
 test('结束面试时停止采集，不把尚未提交的尾段送去转写', async () => {

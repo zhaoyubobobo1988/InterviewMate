@@ -367,7 +367,7 @@ function updateConfig(value) {
   updateAnswerStyle(config.practice);
 
   const answerHint = $('answer-empty')?.querySelector('p');
-  if (answerHint) answerHint.textContent = '开启「识别后自动提问」，或识别后在左侧点击「用这句提问」。';
+  if (answerHint) answerHint.textContent = '识别出文字后会自动提问，也可以在识别记录里点击「用这句提问」。';
 }
 $('export-diagnostics').onclick = async () => {
   try { if (await window.workbench.exportDiagnostics()) toast('脱敏诊断日志已导出'); }
@@ -409,19 +409,25 @@ function transcriptCard(source, bytes) {
   const heading = document.createElement('div'); heading.className = 'item-meta';
   heading.textContent = `${audioSourceName(source)} · ${(bytes / 32000).toFixed(1)} 秒`;
   const text = document.createElement('p'); const status = document.createElement('span'); status.className = 'item-status';
-  item.append(heading, text, status); $('segments').prepend(item);
-  return { item, text, status };
+  const actions = document.createElement('div'); actions.className = 'transcript-actions';
+  const ask = document.createElement('button');
+  ask.type = 'button'; ask.className = 'text-button'; ask.textContent = '用这句提问'; ask.hidden = true;
+  actions.append(status, ask);
+  item.append(heading, text, actions); $('segments').prepend(item);
+  return { item, text, status, ask };
 }
-function showTranscription({ item, text, status }, result, id) {
+function showTranscription({ text, status, ask }, result, id) {
   text.textContent = result.text || '这一段没有识别到文字';
   status.textContent = `识别完成 · 提交后 ${result.elapsedMs} ms`;
   if (result.text.trim()) {
-    const ask = document.createElement('button'); ask.className = 'text-button'; ask.textContent = '用这句提问';
-    ask.onclick = () => enqueueQuestion(result.text, result.requestId, id); item.append(ask);
+    text.id = `transcript-${id}`;
+    ask.setAttribute('aria-describedby', text.id);
+    ask.onclick = () => enqueueQuestion(result.text, result.requestId, id, ask);
+    ask.hidden = false;
   }
 }
-function openAutomaticAnswer(id) {
-  const card = createAnswerCard('正在识别问题…', id);
+function openAutomaticAnswer(id, ask) {
+  const card = createAnswerCard('正在识别问题…', id, ask);
   card.status.textContent = '等待语音识别';
   automaticAnswers.set(id, card);
   updateStopButton();
@@ -433,7 +439,7 @@ function startAutomaticAnswer(id, result) {
     finishCard(id, { type: 'done', skipped: true });
     return;
   }
-  setAnswerQuestion(card, result.text);
+  card.title.textContent = result.text;
   card.status.textContent = '已识别 · 正在提交回答';
   window.workbench.ask(result.text, { id, requestId: result.requestId })
     .catch(error => finishCard(id, { type: 'error', message: error.message }));
@@ -459,7 +465,7 @@ function newSegment(pcm, source = captureSource) {
     status.textContent = '正在请求语音识别';
     const automatic = $('auto-ask').checked;
     const id = crypto.randomUUID();
-    if (automatic) openAutomaticAnswer(id);
+    if (automatic) openAutomaticAnswer(id, card.ask);
     try {
       const result = await window.workbench.transcribe(pcm, { id });
       showTranscription(card, result, id);
@@ -621,36 +627,33 @@ async function testAudioInputs() {
     showWorkspaceStatus();
   }
 }
-function enqueueQuestion(question, requestId, id) {
+function enqueueQuestion(question, requestId, id, ask) {
   if (answerCards.has(id)) { showAnswer(answerCards.get(id)); return; }
   const blocked = requestBlockReason();
   if (blocked) { toast(blocked); return; }
   if (questionQueue.some(entry => entry.id === id)) return;
-  questionQueue.push({ question, requestId, id }); queueStatus(); runNextQuestion();
+  questionQueue.push({ question, requestId, id, ask }); queueStatus(); runNextQuestion();
 }
 async function runNextQuestion() {
   if (answering || !questionQueue.length) return;
   answering = true;
-  const { question, requestId, id } = questionQueue.shift();
+  const { question, requestId, id, ask } = questionQueue.shift();
   queueStatus();
-  currentAnswer = createAnswerCard(question, id);
+  currentAnswer = createAnswerCard(question, id, ask);
   updateStopButton();
   try { await window.workbench.ask(question, { id, requestId }); }
   catch (error) { finishCard(id, { type: 'error', message: error.message }); }
 }
 function selectAnswer(card) {
   if (card === selectedAnswer) return;
-  selectedAnswer?.question.setAttribute('aria-current', 'false');
+  selectedAnswer?.ask.setAttribute('aria-current', 'false');
   selectedAnswer = card;
-  card.question.setAttribute('aria-current', 'true');
+  card.ask.setAttribute('aria-current', 'true');
 }
 function showAnswer(card) {
   const answers = $('answers');
   selectAnswer(card);
   answers.scrollTop += card.article.getBoundingClientRect().top - answers.getBoundingClientRect().top;
-}
-function setAnswerQuestion(card, question) {
-  card.title.textContent = card.question.textContent = card.question.title = question;
 }
 function renderAnswerText(body, content) {
   body.replaceChildren();
@@ -679,9 +682,10 @@ function renderAnswerText(body, content) {
     (list || body).append(node);
   }
 }
-function createAnswerCard(question, id) {
+function createAnswerCard(question, id, ask) {
   $('answer-empty')?.remove();
   const article = document.createElement('article'); article.className = 'answer-item';
+  article.id = `answer-${id}`;
   const tag = document.createElement('span'); tag.className = 'answer-tag'; tag.textContent = `服务端 · ${answerSkills.find(skill => skill.id === config.practice.answerSkill).name}`;
   const title = document.createElement('h3'); title.textContent = question;
   const body = document.createElement('div'); body.className = 'answer-body'; body.textContent = '等待模型返回…';
@@ -693,12 +697,9 @@ function createAnswerCard(question, id) {
     finishCard(id, { type: 'cancelled', message: '已停止生成' });
   };
   article.append(tag, title, body, status, cancel); $('answers').append(article);
-  const button = document.createElement('button'); button.type = 'button';
-  const card = { id, article, tag, title, body, status, cancel, question: button, content: '' };
-  setAnswerQuestion(card, question);
-  button.onclick = () => showAnswer(card);
-  $('question-list').append(button);
-  $('question-navigation').hidden = false;
+  ask.textContent = '查看回答';
+  ask.setAttribute('aria-controls', article.id);
+  const card = { id, article, tag, title, body, status, cancel, ask, content: '' };
   answerCards.set(id, card);
   if (!selectedAnswer) selectAnswer(card);
   return card;
@@ -736,7 +737,7 @@ window.workbench.onAnswer(event => {
     window.KnowledgeUI.showSources(card.article, event);
   } else if (event.type === 'queued' || event.type === 'start') {
     card.waiting = event.type === 'queued'; queueStatus();
-    if (event.question) setAnswerQuestion(card, event.question);
+    if (event.question) card.title.textContent = event.question;
     card.status.textContent = event.type === 'queued' ? '已识别，等待服务端回答' : '正在请求回答模型';
     if (event.model) card.tag.textContent = `${event.model} · ${event.styleName}`;
   } else if (event.type === 'delta') {

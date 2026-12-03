@@ -242,6 +242,7 @@ async function main() {
       const oldConfig = structuredClone(DEFAULT_CONFIG);
       oldConfig.asr.baseUrl = 'https://127.0.0.1:1/v1';
       oldConfig.asr.apiKey = 'obsolete-demo-key';
+      oldConfig.practice.autoAsk = false;
       const demoData = path.join(localData, 'https-demo-data');
       await fs.mkdir(demoData);
       await fs.writeFile(path.join(demoData, 'config.local.json'), JSON.stringify(oldConfig));
