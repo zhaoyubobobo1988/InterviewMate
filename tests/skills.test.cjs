@@ -7,6 +7,22 @@ const http = require('node:http');
 const vm = require('node:vm');
 const core = require('../src/core.cjs');
 
+test('内置风格保留各自的表达特点，个人事实规则由服务端提供', () => {
+  const expected = {
+    interview: ['200–350', '2–4', '口语', '排查题', '代码题'],
+    concise: ['80–150', '1–2', '第一句', '两三个'],
+    explain: ['450–700', '机制', '例子', '边界', '成因'],
+    'answer-notes': ['作答示范：', '补充提示：', '180–280', '300–450', '易错点'],
+  };
+  for (const [id, markers] of Object.entries(expected)) {
+    const prompt = core.resolveSystemPrompt({ answerSkill: id });
+    for (const part of markers) assert.ok(prompt.includes(part), id + ': ' + part);
+    assert.doesNotMatch(prompt, /【共同要求】|不得编造|不要编造|禁止虚构|缺少决定答案的个人事实|先确认事实|先问一个/);
+  }
+  const custom = '请用三条要点，以产品经理的口吻回答。';
+  assert.equal(core.resolveSystemPrompt({ answerSkill: 'custom', systemPrompt: custom }), custom);
+});
+
 test('旧配置保留自定义规则，风格选择可持久化，未知风格显式报错', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workbench-skills-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));

@@ -92,10 +92,11 @@ class ServerAnswers {
       if (ids.question_id && event.question_id !== ids.question_id) throw new Error('回答的题目编号不匹配');
       onEvent(event);
     };
-    if (provider.interviewId && !useServerKnowledge) {
+    if (provider.interviewId) {
       const { systemPrompt, styleName } = payload;
       const response = await checked(await send('/answers/stream', {
         question, ...ids, settings: { systemPrompt, styleName },
+        ...(useServerKnowledge ? { knowledge_mode: 'server' } : {}),
       }));
       return readEvents(response, deliver);
     }

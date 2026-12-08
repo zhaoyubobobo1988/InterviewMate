@@ -8,7 +8,7 @@ const DEFAULT_CONFIG = {
   asr: { baseUrl: 'http://127.0.0.1:18085/v1', model: 'Qwen/Qwen3-ASR-1.7B', apiKey: '', hotwords: '' },
   practice: {
     silenceMs: 500, threshold: 0.015, autoAsk: true, answerSkill: 'interview', serverKnowledge: false,
-    systemPrompt: '你是一位面试练习教练。请用中文直接回答问题，先给结论，再解释关键思路。涉及经历时不要编造用户背景。',
+    systemPrompt: '请用自然中文直接回答，先给结论，再用短段落解释关键思路。',
   },
 };
 

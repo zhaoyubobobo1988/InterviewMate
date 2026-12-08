@@ -69,7 +69,8 @@ test('服务端知识库仅在用户开启时随回答请求发送', async t => 
   assert.equal(received[0].knowledge_mode, undefined);
   assert.equal(received[1].knowledge_mode, 'server');
   assert.equal(received[2].knowledge_mode, 'server');
-  assert.equal(received[2].contextId, 'ctx');
+  assert.equal(received[2].contextId, undefined);
+  assert.deepEqual(received[2].settings, { systemPrompt: payload.systemPrompt, styleName: payload.styleName });
 });
 
 test('旧服务端配置保存为单一连接，并保留同一地址的个人密钥', async t => {

@@ -102,7 +102,7 @@ async function refreshUpdate(campus) {
 
 function answerContext(forCampus) {
   const settings = { systemPrompt: resolveSystemPrompt(config.practice), styleName: ANSWER_SKILLS.find(skill => skill.id === config.practice.answerSkill).name };
-  if (forCampus && !config.practice.serverKnowledge) return settings;
+  if (forCampus) return settings;
   const sources = config.practice.serverKnowledge ? { enabled: false, strict: false, topK: 5, chunks: [] } : knowledge.forServer();
   return { ...settings, knowledge: sources };
 }
