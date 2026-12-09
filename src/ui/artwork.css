@@ -73,7 +73,7 @@ body:has(#entitlements:not([hidden])) {
 }
 #workbench-main .history-tree { padding: 8px; }
 #workbench-main :is(.connection-strip, .connection-note, .diagnostics, .description, .field-note,
-  .empty-state p, .panel-footer, .kb-privacy, .skill-card-description, .skill-card-footer, .muted) {
+  .empty-state p, .panel-footer, .skill-card-description, .skill-card-footer, .muted) {
   color: var(--muted);
 }
 

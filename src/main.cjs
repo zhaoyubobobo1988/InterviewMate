@@ -6,12 +6,12 @@ const { pathToFileURL } = require('node:url');
 const { performance } = require('node:perf_hooks');
 const { platform, release } = require('node:os');
 const { MAX_AUDIO_BYTES, DEFAULT_CONFIG, ANSWER_SKILLS, resolveSystemPrompt, validateConfig, loadConfig, saveConfig, hasServiceConfig, publicConfig, headers, transcribeResult, pcmToWav } = require('./core.cjs');
-const { KnowledgeStore } = require('./knowledge.cjs');
 const { ServerAnswers } = require('./server-answers.cjs');
 const { BusinessSession } = require('./business-session.cjs');
 const { createCampusConnection, loadCampusConnection } = require('./campus-connection.cjs');
 const { InterviewRecords } = require('./interview-records.cjs');
 const { AccountPreferences, accountKey } = require('./account-preferences.cjs');
+const { CampusLibrary } = require('./knowledge-batches.cjs');
 const { parseUpdateChannel, checkUpdate, downloadUpdate } = require('./updates.cjs');
 
 app.setName('InterviewMate');
@@ -37,7 +37,7 @@ mkdirSync(path.join(dataDirectory, 'electron'), { recursive: true });
 app.setPath('userData', path.join(dataDirectory, 'electron'));
 const primaryInstance = app.requestSingleInstanceLock();
 if (!primaryInstance) app.quit();
-let window, config, sharedConfig, knowledge, business, serverAnswers, fetchService, preferenceKey;
+let window, config, sharedConfig, library, campusCa, business, serverAnswers, fetchService, preferenceKey;
 app.on('second-instance', () => { window?.show(); window?.focus(); });
 const records = new InterviewRecords(path.join(dataDirectory, 'interview-records'));
 const preferences = new AccountPreferences(path.join(dataDirectory, 'account-preferences.json'));
@@ -69,6 +69,19 @@ async function accountResult(action) {
         const opacity = typeof saved.windowOpacity === 'number' && saved.windowOpacity >= 0.2 && saved.windowOpacity <= 1 ? saved.windowOpacity : 1;
         if (window.getOpacity() !== opacity) window.setOpacity(opacity);
         preferenceKey = key;
+        const account = business.account;
+        const libraryKey = 'kb-' + accountKey({ ...account, username: account.userId }, demoMode);
+        const preference = await preferences.load(libraryKey, {}, {});
+        if (business.account !== account) return { business: business.state() };
+        library = new CampusLibrary({
+          provider: { baseUrl: account.baseUrl, apiKey: account.token }, ca: campusCa, fetchService,
+          savedVersion: preference.enabledVersion,
+          saveVersion: enabledVersion => preferences.save(libraryKey, { enabledVersion }),
+          editingAllowed: () => business.account === account && !business.interview && !business.balanceRefreshFailed,
+          progress: data => {
+            if (business.account === account && window && !window.isDestroyed()) window.webContents.send('server-knowledge:progress', data);
+          },
+        });
       }
     }
   } catch (error) { failure ||= new Error('读取本地账号设置失败，请检查数据目录', { cause: error }); }
@@ -100,21 +113,22 @@ async function refreshUpdate(campus) {
   if (window && !window.isDestroyed()) window.webContents.send('update:status', updateStatus());
 }
 
-function answerContext(forCampus) {
-  const settings = { systemPrompt: resolveSystemPrompt(config.practice), styleName: ANSWER_SKILLS.find(skill => skill.id === config.practice.answerSkill).name };
-  if (forCampus) return settings;
-  const sources = config.practice.serverKnowledge ? { enabled: false, strict: false, topK: 5, chunks: [] } : knowledge.forServer();
-  return { ...settings, knowledge: sources };
+function answerSettings() {
+  return { systemPrompt: resolveSystemPrompt(config.practice), styleName: ANSWER_SKILLS.find(skill => skill.id === config.practice.answerSkill).name };
 }
 
-async function serverDocuments(provider, options = {}) {
-  if (!hasServiceConfig(provider)) throw new Error(SERVICE_REQUIRED);
-  const response = await fetchService(`${provider.baseUrl}/knowledge/documents`, {
-    ...options, headers: headers(provider), signal: AbortSignal.timeout(45000),
-  });
-  const value = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(value.detail?.message || `服务端知识库返回 HTTP ${response.status}`);
-  return value;
+async function releaseDraft() {
+  const previous = library;
+  library = undefined;
+  if (!previous) return;
+  try { await previous.close(); }
+  catch (error) { logRequest('knowledge:discard', 'deferred', { code: error.status || error.name }); }
+}
+
+function currentLibrary() {
+  business.requireOnlineAccess();
+  if (!library) throw new Error('请重新登录后查看个人知识库');
+  return library;
 }
 
 function timedEvents(controller, id) {
@@ -189,16 +203,17 @@ if (primaryInstance) app.whenReady().then(async () => {
     campus = createCampusConnection(demo.profile);
     console.log('本机 HTTPS 演示地址 ' + campus.baseUrl);
   } else {
-    campus = await loadCampusConnection(path.join(root, 'campus-connection.json'));
+    const profileDirectory = app.isPackaged ? process.resourcesPath : root;
+    campus = await loadCampusConnection(path.join(profileDirectory, 'campus-connection.json'));
   }
   fetchService = campus?.fetch ?? fetch;
+  campusCa = campus?.ca;
   config = await loadConfig(configFile, { saveMigration: true });
   if (demoMode || (campus && config.asr.baseUrl !== campus.baseUrl)) {
     config.asr = { ...config.asr, baseUrl: campus.baseUrl, apiKey: '' };
     if (!demoMode) await saveConfig(configFile, config);
   }
   sharedConfig = config;
-  knowledge = await KnowledgeStore.open(path.join(dataDirectory, 'knowledge.json'));
   serverAnswers = new ServerAnswers(fetchService);
   business = new BusinessSession(path.join(dataDirectory, 'device-credential'), state => {
     const { account } = business;
@@ -215,6 +230,7 @@ if (primaryInstance) app.whenReady().then(async () => {
       window.webContents.send('business:state', state);
       return;
     }
+    void releaseDraft();
     preferenceKey = undefined;
     config = sharedConfig;
     if (window.isContentProtected()) window.setContentProtection(false);
@@ -244,7 +260,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   });
   handle('connection:get', () => config.asr.baseUrl, { beforeLogin: true });
   handle('config:get', () => ({
-    config: publicConfig(config), answerSkills: ANSWER_SKILLS, knowledge: knowledge.snapshot(), version: app.getVersion(), business: business.state(),
+    config: publicConfig(config), answerSkills: ANSWER_SKILLS, version: app.getVersion(), business: business.state(),
     windowPrivacy: window.isContentProtected(), supportContact: campus?.supportContact || '', update: updateStatus(),
   }));
   handle('window:privacy', async enabled => {
@@ -266,7 +282,16 @@ if (primaryInstance) app.whenReady().then(async () => {
   handle('business:restore', () => accountResult(() => business.restore(config.asr.baseUrl)), { beforeLogin: true });
   handle('business:register', credentials => accountResult(() => business.register(config.asr.baseUrl, credentials)), { beforeLogin: true });
   handle('business:login', credentials => accountResult(() => business.login(config.asr.baseUrl, credentials)), { beforeLogin: true });
-  handle('business:logout', () => business.logout());
+  handle('business:logout', async () => {
+    if (business.interview) throw new Error('请先结束本场面试');
+    await releaseDraft();
+    try { return await business.logout(); }
+    catch (error) {
+      preferenceKey = undefined;
+      await accountResult(() => business.state());
+      throw error;
+    }
+  });
   handle('business:balance', () => business.refreshBalance());
   handle('business:ledger', offset => business.ledger(offset));
   handle('business:start', () => business.start());
@@ -348,65 +373,46 @@ if (primaryInstance) app.whenReady().then(async () => {
       answer: answer.status === 'fulfilled' && answer.value?.ready === true,
     };
   });
-  handle('knowledge:get', () => knowledge.snapshot());
-  handle('knowledge:create', input => knowledge.createCollection(input));
-  handle('knowledge:update', input => knowledge.updateCollection(input));
-  handle('knowledge:delete', id => knowledge.deleteCollection(id));
-  handle('knowledge:document', input => knowledge.getDocument(input));
-  handle('knowledge:save-document', input => knowledge.saveDocument(input));
-  handle('knowledge:enable-document', input => knowledge.setDocumentEnabled(input));
-  handle('knowledge:delete-document', input => knowledge.deleteDocument(input));
-  handle('knowledge:settings', input => knowledge.saveSettings(input));
-  handle('knowledge:search', question => knowledge.search(question));
-  handle('server-knowledge:list', async () => ({
-    ...(await serverDocuments(business.provider(config.asr))), enabled: config.practice.serverKnowledge,
-  }));
-  handle('server-knowledge:toggle', async enabled => {
-    if (typeof enabled !== 'boolean') throw new Error('知识库开关无效');
-    const provider = business.provider(config.asr);
-    if (enabled) {
-      const { documents } = await serverDocuments(provider);
-      if (!documents.length || documents.some(document => document.index_status !== 'ready')) {
-        throw new Error('请等所有资料处理就绪，再开启服务端知识库');
-      }
-    }
-    const next = { ...config, practice: { ...config.practice, serverKnowledge: enabled } };
-    await savePersonalSettings(next);
-    return enabled;
+  handle('server-knowledge:list', async () => {
+    const owner = currentLibrary();
+    const result = await owner.list();
+    if (library !== owner) throw new Error('账号已切换');
+    return result;
   });
-  handle('server-knowledge:upload', async ({ kind, documentId }) => {
-    if (!['reference', 'experience'].includes(kind)) throw new Error('请选择资料类别');
-    if (documentId !== undefined && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(documentId)) throw new Error('无效的资料编号');
-    const provider = business.provider(config.asr);
+  handle('server-knowledge:toggle', enabled => currentLibrary().toggle(enabled));
+  handle('server-knowledge:stage-delete', ({ documentId, filename }) => currentLibrary().removeDocument(documentId, filename));
+  handle('server-knowledge:withdraw', id => currentLibrary().withdraw(id));
+  handle('server-knowledge:submit', () => currentLibrary().submit());
+  handle('server-knowledge:resolve', ({ action, documentId, revisionId }) =>
+    currentLibrary().resolveFailure(action, documentId, revisionId));
+  handle('server-knowledge:upload', async documentId => {
+    const owner = currentLibrary();
+    if (business.interview) throw new Error('面试期间不能修改资料');
+    const { limits } = await owner.list();
+    if (owner !== library) throw new Error('账号已切换');
     const selected = await dialog.showOpenDialog(window, {
-      title: documentId ? '选择原资料文件重新处理' : '选择要上传到个人知识库的文件', properties: ['openFile'],
-      filters: [{ name: '知识库资料', extensions: ['pdf', 'docx', 'md'] }],
+      title: documentId ? '选择替换文件' : '添加个人资料',
+      properties: documentId ? ['openFile'] : ['openFile', 'multiSelections'],
+      filters: [{ name: '知识库资料', extensions: limits.formats }],
     });
-    if (selected.canceled) return null;
-    const file = selected.filePaths[0];
-    const limit = 15 * 1024 * 1024;
-    const stat = await fs.stat(file);
-    if (!stat.isFile() || stat.size < 1 || stat.size > limit) throw new Error('文件须非空且不超过 15 MiB');
-    const data = await fs.readFile(file);
-    if (!data.length || data.length > limit) throw new Error('文件须非空且不超过 15 MiB');
-    const form = new FormData();
-    form.set('file', new Blob([data]), path.basename(file));
-    form.set('kind', kind);
-    if (documentId) form.set('document_id', documentId);
-    return serverDocuments(provider, { method: 'POST', body: form });
+    if (selected.canceled) return [];
+    if (owner !== library) throw new Error('账号已切换');
+    return owner.addFiles(selected.filePaths, documentId);
   });
-  handle('knowledge:import', async collectionId => {
-    const selection = await dialog.showOpenDialog(window, { title: '导入知识库资料', properties: ['openFile', 'multiSelections'], filters: [{ name: '知识库资料', extensions: ['pdf', 'docx', 'md', 'txt'] }] });
-    const errors = []; let imported = 0;
-    if (!selection.canceled) for (const file of selection.filePaths) {
-      try {
-        const snapshot = await knowledge.importFile(collectionId, file);
-        if (collectionId === undefined) collectionId = snapshot.collections.at(-1).id;
-        imported++;
-      }
-      catch (error) { errors.push(`${path.basename(file)}：${error.message}`); }
-    }
-    return { snapshot: knowledge.snapshot(), imported, errors };
+  handle('server-knowledge:download', async documentId => {
+    const owner = currentLibrary();
+    const { documents } = await owner.list();
+    const doc = documents.find(d => d.document_id === documentId && d.active_revision_id);
+    if (!doc || library !== owner) throw new Error('没有可下载的已发布版本');
+    const selected = await dialog.showSaveDialog(window, {
+      title: '保存已发布原件', defaultPath: path.basename(doc.active_filename || doc.filename).replace(/[<>:"|?*]/g, '_'),
+    });
+    if (selected.canceled) return false;
+    if (library !== owner) throw new Error('账号已切换');
+    const data = await owner.download(documentId);
+    if (library !== owner) throw new Error('账号已切换');
+    await fs.writeFile(selected.filePath, data);
+    return true;
   });
   handle('audio:transcribe', async input => {
     if (!input || !(input.pcm instanceof ArrayBuffer) || !input.pcm.byteLength || input.pcm.byteLength > MAX_AUDIO_BYTES || input.pcm.byteLength % 2) throw new Error('音频必须为不超过 5 分钟的 16 kHz 单声道 Int16 PCM');
@@ -431,7 +437,9 @@ if (primaryInstance) app.whenReady().then(async () => {
     const { id, requestId } = input;
     if (!isRequestId(id) || (requestId !== undefined && !isRequestId(requestId))) throw new Error('无效的题目或转写编号');
     if (answerControllers.has(id)) throw new Error('此题正在回答');
-    const context = answerContext(Boolean(provider.interviewId));
+    const context = answerSettings();
+    const owner = library;
+    const version = owner?.enabledVersion;
     const account = business.account;
     const question = input.question.trim();
     let answer = '', doneEvent, archived = false;
@@ -445,11 +453,17 @@ if (primaryInstance) app.whenReady().then(async () => {
     controller.signal.addEventListener('abort', () => rememberAnswer('cancelled'), { once: true });
     answerControllers.set(id, controller);
     serverAnswers.answer(provider, context, question, event => {
+      if (event.type === 'knowledge' && version && library === owner &&
+          ['knowledge_changed', 'knowledge_not_ready'].includes(event.reason)) {
+        void owner.run(async () => {
+          if (owner.enabledVersion === version) await owner.disable();
+        }).catch(error => logRequest('knowledge:version', 'failed', { code: error.name }));
+      }
       if (event.type === 'done') { doneEvent = event; return; }
       if (event.type === 'delta') answer += event.delta;
       publishEvent(event);
     }, controller.signal,
-      { question_id: id, request_id: requestId }, config.practice.serverKnowledge)
+      { question_id: id, request_id: requestId }, version)
       .then(() => { rememberAnswer('done'); publishEvent(doneEvent); })
       .catch(error => {
         const type = controller.signal.aborted ? 'cancelled' : 'error';
@@ -494,6 +508,12 @@ if (primaryInstance) app.whenReady().then(async () => {
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.webContents.on('render-process-gone', (_event, details) => console.error('页面进程退出:', details.reason));
   window.once('ready-to-show', () => window.show());
+  window.on('close', event => {
+    if (!library || !primaryInstance) return;
+    event.preventDefault();
+    const closing = window;
+    void releaseDraft().finally(() => { if (!closing.isDestroyed()) closing.close(); });
+  });
   window.on('closed', () => {
     for (const c of asrControllers) c.abort();
     for (const controller of answerControllers.values()) controller.abort();

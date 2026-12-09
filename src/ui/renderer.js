@@ -221,6 +221,7 @@ function showBusiness(value) {
   business = value || {};
   const { username, balance, balanceRefreshFailed, interview, settlement, endPending } = business;
   const signedIn = Boolean(username);
+  if (username !== previous.username) window.KnowledgeUI.clearServerDocuments();
   if (interview || username !== previous.username) audioCheck?.abort();
   const recovered = signedIn && previous.balanceRefreshFailed && !balanceRefreshFailed;
   if (recovered || username !== previous.username || balance?.gift_seconds !== previous.balance?.gift_seconds
@@ -257,10 +258,10 @@ function showBusiness(value) {
   $('kb-server-offline').hidden = !balanceRefreshFailed;
   if (hadInterview && !interview && captureSource !== 'selftest') void stopCapture('interview-ended');
   showWorkspaceStatus();
-  if (recovered) {
-    void refreshWorkspaceServices();
-    if ($('knowledge').hidden === false) void window.KnowledgeUI.refreshServerDocuments();
-  }
+  if (recovered) void refreshWorkspaceServices();
+  window.KnowledgeUI.setSession(signedIn, Boolean(interview), Boolean(balanceRefreshFailed));
+  if (signedIn && (recovered || Boolean(hadInterview) !== Boolean(interview)))
+    void window.KnowledgeUI.refreshServerDocuments();
   if (wasSignedIn && !signedIn) {
     ++historyRequest;
     clearHistorySelection();
@@ -1058,7 +1059,7 @@ async function enterCampusWorkspace() {
     }
     updateConfig(result.config);
     showBusiness(result.business);
-    window.KnowledgeUI.init(result.knowledge, result.config.practice.serverKnowledge);
+    window.KnowledgeUI.init();
     $('version').textContent = `v${result.version}`;
     $('support-contact').textContent = result.supportContact || '请向校内试用组织者获取';
     if (result.update) showUpdateStatus(result.update);

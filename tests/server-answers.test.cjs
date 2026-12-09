@@ -7,9 +7,8 @@ const os = require('node:os');
 const vm = require('node:vm');
 const core = require('../src/core.cjs');
 const { ServerAnswers, readEvents } = require('../src/server-answers.cjs');
-const { KnowledgeStore, chunksOf } = require('../src/knowledge.cjs');
 
-const payload = { systemPrompt: '自然口述', styleName: '面试示范', knowledge: { enabled: false, strict: false, topK: 5, chunks: [] } };
+const payload = { systemPrompt: '自然口述', styleName: '面试示范' };
 const sse = value => `data: ${JSON.stringify(value)}\n\n`;
 async function server(t, handler) {
   const instance = http.createServer((req, res) => { Promise.resolve(handler(req, res)).catch(error => res.destroy(error)); });
@@ -48,29 +47,27 @@ test('校内回答随题发送风格和提示词，直接取得 SSE', async t =>
   assert.equal(events.at(-1).type, 'done');
 });
 
-test('服务端知识库仅在用户开启时随回答请求发送', async t => {
+test('同一场次只为开启时的新问题发送版本，已开始的 SSE 不改变', async t => {
   const received = [];
   const provider = await server(t, async (req, res) => {
+    assert.equal(req.url, '/v1/answers/stream');
     const value = JSON.parse(await body(req));
-    if (req.url === '/v1/answer-context') {
-      res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ contextId: 'ctx', ready: true }));
-      return;
-    }
     received.push(value);
     res.setHeader('Content-Type', 'text/event-stream');
     res.end(sse({ type: 'done', question_id: value.question_id }));
   });
   const answers = new ServerAnswers();
   const signal = new AbortController().signal;
-  await answers.answer(provider, payload, '普通题', () => {}, signal, { question_id: 'plain' });
-  await answers.answer(provider, payload, '检索题', () => {}, signal, { question_id: 'rag' }, true);
-  await answers.answer({ ...provider, interviewId: 'campus' }, payload, '校内检索题', () => {}, signal, { question_id: 'campus-rag' }, true);
-  assert.equal(received[0].knowledge_mode, undefined);
-  assert.equal(received[1].knowledge_mode, 'server');
-  assert.equal(received[2].knowledge_mode, 'server');
-  assert.equal(received[2].contextId, undefined);
-  assert.deepEqual(received[2].settings, { systemPrompt: payload.systemPrompt, styleName: payload.styleName });
+  await assert.rejects(answers.answer(provider, payload, '缺少场次', () => {}, signal), /请先开始面试/);
+  provider.interviewId = 'session';
+  await Promise.all(['version-1', null].map((version, i) =>
+    answers.answer(provider, payload, '题目' + i, () => {}, signal, {question_id: 'q' + i}, version)));
+  received.sort((a,b) => a.question_id.localeCompare(b.question_id));
+  assert.equal(received[0].knowledge_mode, 'server');
+  assert.equal(received[0].knowledge_version, 'version-1');
+  assert.equal(received[1].knowledge_mode, undefined);
+  assert.equal(received[1].knowledge_version, undefined);
+  assert.ok(received.every(r => !('contextId' in r) && !('knowledge' in r)));
 });
 
 test('旧服务端配置保存为单一连接，并保留同一地址的个人密钥', async t => {
@@ -106,123 +103,6 @@ test('旧直连配置保留个人设置，云端密钥不会带到 InterviewMate
   assert.equal((await core.loadConfig(file)).asr.apiKey, 'current-personal-key');
 });
 
-test('仅同步已启用资料，片段和本机检索保持同一编号与内容', async t => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'answers-context-'));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
-  const store = await KnowledgeStore.open(path.join(root, 'knowledge.json'));
-  await store.createCollection({ name: '项目' });
-  const collectionId = store.snapshot().collections[0].id;
-  await store.saveDocument({ collectionId, title: 'Redis', text: 'Redis 缓存有效期 47 分钟。' });
-  await store.saveDocument({ collectionId, title: '排除', text: '不应上传的正文' });
-  const excluded = store.snapshot().collections[0].documents[1].id;
-  await store.setDocumentEnabled({ collectionId, documentId: excluded, enabled: false });
-  assert.equal(store.forServer().chunks.length, 0);
-  await store.saveSettings({ enabled: true, strict: true, topK: 3 });
-  const selected = store.forServer();
-  assert.equal(selected.chunks.length, 1);
-  const { citation, ...source } = store.search('Redis')[0];
-  assert.deepEqual(selected.chunks[0], source);
-  assert(!JSON.stringify(selected).includes('不应上传'));
-  assert(chunksOf('甲'.repeat(900) + '。' + '乙'.repeat(100)).every(chunk => chunk.text.length <= 900));
-});
-
-test('上下文过期后重建一次，回答仍用同一题目和转写编号', async t => {
-  let contexts = 0, answers = 0;
-  const provider = await server(t, async (req, res) => {
-    assert.equal(req.headers.authorization, 'Bearer personal-key');
-    const bytes = await body(req);
-    if (req.url === '/v1/answer-context') {
-      contexts++;
-      assert.deepEqual(JSON.parse(bytes), payload);
-      res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ contextId: 'ctx-' + contexts, ready: true }));
-      return;
-    }
-    assert.equal(req.url, '/v1/answers/stream');
-    answers++;
-    const question = JSON.parse(bytes);
-    assert.deepEqual(question, { question: 'MySQL 是什么？', contextId: 'ctx-' + contexts,
-      question_id: 'same-question', request_id: 'asr123' });
-    if (answers === 2) {
-      res.writeHead(409, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ detail: { code: 'answer_context_missing' } }));
-      return;
-    }
-    res.setHeader('Content-Type', 'text/event-stream');
-    const events = [{ type: 'queued', question: question.question }, { type: 'delta', delta: '关系型数据库' }, { type: 'done' }];
-    const stream = Buffer.from(events.map(value => sse({ ...value, question_id: question.question_id })).join('').replaceAll('\n', '\r\n'));
-    for (let i = 0; i < stream.length; i += 5) res.write(stream.subarray(i, i + 5));
-    res.end();
-  });
-  const client = new ServerAnswers(), events = [], signal = new AbortController().signal;
-  const ids = { question_id: 'same-question', request_id: 'asr123' };
-  await client.answer(provider, payload, 'MySQL 是什么？', value => events.push(value), signal, ids);
-  await client.answer(provider, payload, 'MySQL 是什么？', () => {}, signal, ids);
-  assert.equal(contexts, 2); assert.equal(answers, 3);
-  assert(events.some(event => event.delta === '关系型数据库'));
-});
-
-test('旧服务缺少新版回答路由时，复用正式入口的 HTTP 和 SSE 协议', async t => {
-  const paths = [], questions = [], answers = [];
-  const provider = await server(t, async (req, res) => {
-    paths.push(req.url);
-    const value = JSON.parse(await body(req));
-    if (req.url === '/v1/answer-context') {
-      res.setHeader('Content-Type', 'application/json');
-      res.end('{"contextId":"ctx","ready":true}');
-    } else if (req.url === '/v1/answers/stream') {
-      res.writeHead(404, { 'Content-Type': 'application/json' });
-      res.end('{"detail":"Not Found"}');
-    } else {
-      assert.equal(req.url, '/v1/answers');
-      questions.push(value);
-      res.setHeader('Content-Type', 'text/event-stream');
-      res.end(sse({ type: 'delta', delta: value.question }) + sse({ type: 'done' }));
-    }
-  });
-  const client = new ServerAnswers();
-  for (const question of ['问题一', '问题二']) {
-    await client.answer(provider, payload, question, event => {
-      if (event.type === 'delta') answers.push(event.delta);
-    }, new AbortController().signal, { question_id: 'local-id', request_id: 'asr-1' });
-  }
-  assert.deepEqual(paths, ['/v1/answer-context', '/v1/answers/stream', '/v1/answers', '/v1/answers']);
-  assert.deepEqual(questions, [
-    { question: '问题一', contextId: 'ctx' }, { question: '问题二', contextId: 'ctx' },
-  ]);
-  assert.deepEqual(answers, ['问题一', '问题二']);
-});
-
-test('取消一题不会中断共享的上下文上传', { timeout: 5000 }, async t => {
-  let contextCount = 0;
-  let releaseContext, notifyContext;
-  const pending = new Promise(resolve => { releaseContext = resolve; });
-  const loading = new Promise(resolve => { notifyContext = resolve; });
-  const provider = await server(t, async (req, res) => {
-    const data = JSON.parse(await body(req));
-    if (req.url.endsWith('/answer-context')) {
-      contextCount++;
-      notifyContext();
-      await pending;
-      res.setHeader('Content-Type', 'application/json');
-      res.end('{"contextId":"ctx","ready":true}');
-      return;
-    }
-    assert.equal(data.question_id, 'keep');
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.end(sse({ type: 'done', question_id: 'keep' }));
-  });
-  const controller = new AbortController(), client = new ServerAnswers();
-  const first = client.answer(provider, payload, '先取消', () => {}, controller.signal, { question_id: 'stop' });
-  await loading;
-  const second = client.answer(provider, payload, '继续回答', () => {}, new AbortController().signal, { question_id: 'keep' });
-  controller.abort();
-  releaseContext();
-  await assert.rejects(first, /abort/i);
-  await second;
-  assert.equal(contextCount, 1);
-});
-
 test('服务端错误和截断保持可见；取消实际关闭 HTTP 流', async t => {
   await assert.rejects(readEvents(new Response(sse({ type: 'delta', delta: '部分' }), { headers: { 'Content-Type': 'text/event-stream' } }), () => {}), /提前结束/);
   await assert.rejects(readEvents(new Response(sse({ type: 'error', message: 'DeepSeek 上游 402' }), { headers: { 'Content-Type': 'text/event-stream' } }), () => {}), /上游 402/);
@@ -231,11 +111,10 @@ test('服务端错误和截断保持可见；取消实际关闭 HTTP 流', async
   const provider = await server(t, async (req, res) => {
     await body(req);
     assert.equal(req.headers.authorization, 'Bearer personal-key');
-    if (req.url.endsWith('answer-context')) { res.setHeader('Content-Type', 'application/json'); res.end('{"contextId":"ctx","ready":true}'); return; }
     res.setHeader('Content-Type', 'text/event-stream'); res.write(sse({ type: 'delta', delta: '首字' })); res.on('close', closed);
   });
   const controller = new AbortController();
-  await assert.rejects(new ServerAnswers().answer(provider, payload, '问题', () => controller.abort(), controller.signal), /abort/i);
+  await assert.rejects(new ServerAnswers().answer({ ...provider, interviewId: 'session' }, payload, '问题', () => controller.abort(), controller.signal), /abort/i);
   await disconnected;
 });
 
@@ -343,7 +222,8 @@ test('主进程分别提交转写和回答，按题停止一条回答', { timeou
   });
   await ready;
   const event = { sender: window.webContents, senderFrame: { url: 'workbench://app/index.html' } };
-  await assert.rejects(handlers.get('knowledge:get')(event), /请先登录校内账号/);
+  assert.equal(handlers.has('knowledge:get'), false);
+  await assert.rejects(handlers.get('server-knowledge:list')(event), /请先登录校内账号/);
   await assert.rejects(handlers.get('audio:transcribe')(event, { pcm: new ArrayBuffer(3200) }), /请先登录校内账号/);
   const login = await handlers.get('business:login')(event, { username: 'student', password: 'test-password' });
   assert.equal(login.business.username, 'student');

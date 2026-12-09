@@ -37,6 +37,7 @@ async function workspace(workbench = {}) {
     setInterval: callback => scheduledIntervals.push(callback),
   };
   vm.createContext(context);
+  vm.runInContext(await fs.readFile(path.join(__dirname, '../src/ui/knowledge.js'), 'utf8'), context);
   vm.runInContext(await fs.readFile(path.join(__dirname, '../src/ui/audio.js'), 'utf8'), context);
   // 使用真实收集/停止逻辑，只替换测试环境没有的硬件音源。
   context.window.AudioCapture = class extends context.window.AudioCapture { async start() {} };

@@ -1,4 +1,3 @@
-const { createHash } = require('node:crypto');
 const { headers: serviceHeaders } = require('./core.cjs');
 
 async function checked(response) {
@@ -58,31 +57,10 @@ async function readEvents(response, onEvent) {
 class ServerAnswers {
   constructor(fetchService = fetch) {
     this.fetchService = fetchService;
-    this.cached = undefined;
-    this.legacyAnswerBaseUrl = undefined;
   }
 
-  async context(provider, payload, staleId) {
-    const body = JSON.stringify(payload);
-    const fingerprint = createHash('sha256').update(JSON.stringify(provider)).update(body).digest('hex');
-    if (this.cached?.fingerprint !== fingerprint || (staleId && this.cached.id === staleId)) {
-      const cached = { fingerprint };
-      this.cached = cached;
-      cached.promise = (async () => {
-        const response = await checked(await this.fetchService(`${provider.baseUrl}/answer-context`, {
-          method: 'POST', signal: AbortSignal.timeout(30000), headers: { ...serviceHeaders(provider), 'Content-Type': 'application/json' }, body,
-        }));
-        const value = await response.json();
-        if (typeof value.contextId !== 'string' || !value.ready) throw new Error('服务端回答尚未就绪');
-        cached.id = value.contextId;
-        return cached.id;
-      })();
-      cached.promise.catch(() => { if (this.cached === cached) this.cached = undefined; });
-    }
-    return this.cached.promise;
-  }
-
-  async answer(provider, payload, question, onEvent, signal, ids = {}, useServerKnowledge = false) {
+  async answer(provider, payload, question, onEvent, signal, ids = {}, version = null) {
+    if (!provider.interviewId) throw new Error('请先开始面试');
     signal.throwIfAborted();
     const headers = { ...serviceHeaders(provider), 'Content-Type': 'application/json' };
     const send = (route, body) => this.fetchService(provider.baseUrl + route, {
@@ -92,41 +70,12 @@ class ServerAnswers {
       if (ids.question_id && event.question_id !== ids.question_id) throw new Error('回答的题目编号不匹配');
       onEvent(event);
     };
-    if (provider.interviewId) {
-      const { systemPrompt, styleName } = payload;
-      const response = await checked(await send('/answers/stream', {
-        question, ...ids, settings: { systemPrompt, styleName },
-        ...(useServerKnowledge ? { knowledge_mode: 'server' } : {}),
-      }));
-      return readEvents(response, deliver);
-    }
-
-    let contextId = await this.context(provider, payload);
-    let legacy = this.legacyAnswerBaseUrl === provider.baseUrl;
-    let response;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      signal.throwIfAborted();
-      try {
-        const body = { question, contextId };
-        const current = useServerKnowledge ? { ...body, ...ids, knowledge_mode: 'server' } : { ...body, ...ids };
-        const legacyBody = useServerKnowledge ? current : body;
-        let upstream = legacy ? await send('/answers', legacyBody) : await send('/answers/stream', current);
-        if (!legacy && upstream.status === 404) {
-          // The production endpoint uses the earlier SSE route and request schema.
-          await upstream.body?.cancel();
-          legacy = true;
-          upstream = await send('/answers', legacyBody);
-        }
-        response = await checked(upstream);
-        if (legacy) this.legacyAnswerBaseUrl = provider.baseUrl;
-        break;
-      } catch (error) {
-        // A missing context is rejected before the upstream model is called.
-        if (attempt || error.code !== 'answer_context_missing') throw error;
-        contextId = await this.context(provider, payload, contextId);
-      }
-    }
-    await readEvents(response, legacy ? onEvent : deliver);
+    const { systemPrompt, styleName } = payload;
+    const response = await checked(await send('/answers/stream', {
+      question, ...ids, settings: { systemPrompt, styleName },
+      ...(version ? { knowledge_mode: 'server', knowledge_version: version } : {}),
+    }));
+    return readEvents(response, deliver);
   }
 }
 

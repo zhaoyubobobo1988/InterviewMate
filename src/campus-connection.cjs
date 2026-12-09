@@ -24,7 +24,7 @@ function createCampusConnection(profile) {
 
   const dispatcher = new Pool(endpoint.origin, { connect: { ca: ca.toString() } });
   return {
-    baseUrl: endpoint.href,
+    baseUrl: endpoint.href, ca: ca.toString(),
     supportContact: typeof profile.supportContact === 'string' ? profile.supportContact.trim().slice(0, 200) : '',
     updates: profile.updates,
     async fetch(url, options) {

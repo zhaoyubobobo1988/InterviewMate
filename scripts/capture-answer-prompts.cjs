@@ -22,7 +22,7 @@ async function main() {
     for (const enabled of [false, true]) {
       const id = skill.id + (enabled ? '-on' : '-off');
       const question = enabled ? '你在项目中如何选择缓存策略，效果如何？' : '缓存的工作原理是什么？';
-      await answers.answer(provider, settings, question, () => {}, new AbortController().signal, { question_id: id }, enabled);
+      await answers.answer(provider, settings, question, () => {}, new AbortController().signal, { question_id: id }, enabled ? 'test-generation' : null);
       assert.deepEqual(requests[id].settings, settings);
       assert.equal(requests[id].knowledge_mode, enabled ? 'server' : undefined);
     }

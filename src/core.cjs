@@ -7,7 +7,7 @@ const MAX_AUDIO_BYTES = SAMPLE_RATE * 2 * 300;
 const DEFAULT_CONFIG = {
   asr: { baseUrl: 'http://127.0.0.1:18085/v1', model: 'Qwen/Qwen3-ASR-1.7B', apiKey: '', hotwords: '' },
   practice: {
-    silenceMs: 500, threshold: 0.015, autoAsk: true, answerSkill: 'interview', serverKnowledge: false,
+    silenceMs: 500, threshold: 0.015, autoAsk: true, answerSkill: 'interview',
     systemPrompt: '请用自然中文直接回答，先给结论，再用短段落解释关键思路。',
   },
 };
@@ -51,7 +51,7 @@ function validateConfig(input) {
   if (typeof p.autoAsk !== 'boolean' || typeof p.systemPrompt !== 'string' || p.systemPrompt.length > 12000) throw new Error('练习配置格式不正确');
   const answerSkill = p.answerSkill === undefined ? 'custom' : p.answerSkill;
   if (!ANSWER_SKILLS.some(skill => skill.id === answerSkill)) throw new Error('请选择有效的回答风格 Skill');
-  return { asr, practice: { silenceMs: p.silenceMs, threshold: p.threshold, autoAsk: p.autoAsk, answerSkill, systemPrompt: p.systemPrompt, serverKnowledge: p.serverKnowledge === true } };
+  return { asr, practice: { silenceMs: p.silenceMs, threshold: p.threshold, autoAsk: p.autoAsk, answerSkill, systemPrompt: p.systemPrompt } };
 }
 
 async function loadConfig(file, { saveMigration = false } = {}) {

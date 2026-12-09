@@ -116,9 +116,11 @@
         <span id="campus-status" role="status" hidden></span>
         <span id="interview-notice" class="status-pill" role="status" hidden></span>
       </section>
+      <p id="kb-home-status" class="field-note" role="status" hidden></p>
       <section class="capture-bar" aria-label="采音控制">
         <label>采集音源<select id="source" disabled><option value="dual">麦克风和系统声音</option><option value="microphone">麦克风</option><option value="system">系统声音（电脑播放）</option></select></label>
         <button id="interview-end" class="button primary" type="button" hidden>结束面试</button>
+        <label class="check-label kb-home"><input type="checkbox" id="kb-home-enabled" disabled aria-describedby="kb-home-status">个人知识库</label>
         <button id="capture" class="button primary" type="button" disabled><span class="record-dot"></span><span id="capture-label">开始面试</span></button>
         <button id="long-audio" class="button secondary" aria-pressed="false" aria-describedby="segmentation-mode" title="开启后不按停顿分段，再次点击提交整段音频；单段最长 5 分钟">长音频处理</button>
         <button id="workspace-audio-check" class="button secondary" type="button">音源自测</button>
@@ -163,26 +165,32 @@
       </form>
     </section>
     <section id="knowledge" class="view" hidden>
-      <header class="page-header"><div><p class="breadcrumb">LIBRARY / 个人资料</p><h1>让积累，成为回答的底气。</h1><p class="description">存下项目经历、学习笔记和参考资料，回答时随时用得上。</p></div><button id="kb-create" class="button primary">＋ 新建知识库</button></header>
-      <form id="kb-settings-form" class="kb-settings"><label><input id="kb-enabled" type="checkbox">回答时参考知识库</label><label>检索条数 <input id="kb-top-k" type="number" min="1" max="10" required value="5"></label><label><input id="kb-strict" type="checkbox">仅依据资料回答</label><button class="button secondary" type="submit">保存偏好</button><span id="kb-settings-status" role="status"></span></form>
-      <p class="kb-privacy">本机资料在本机解析并保存。使用本机知识库回答时，已启用的片段同步至 InterviewMate 服务。</p>
-      <section class="kb-search-panel" aria-labelledby="kb-server-title">
-        <div><h2 id="kb-server-title">服务端个人知识库</h2><p class="field-note">支持 PDF、DOCX 和 Markdown，单文件不超过 15 MiB。资料就绪后才会参与检索。</p></div>
-        <fieldset id="kb-server-fields" aria-labelledby="kb-server-title">
-          <div class="kb-settings">
-            <label><input id="kb-server-enabled" type="checkbox">回答时使用服务端资料</label>
-            <label>资料类别 <select id="kb-server-kind"><option value="reference">学习笔记或参考资料</option><option value="experience">本人项目或简历</option></select></label>
-            <button id="kb-server-upload" class="button secondary" type="button">上传资料</button>
-            <button id="kb-server-refresh" class="button quiet" type="button">刷新状态</button>
-          </div>
-          <p id="kb-server-status" class="field-note" role="status"></p><ul id="kb-server-documents"></ul>
-        </fieldset>
-        <p id="kb-server-offline" class="field-note" role="status" hidden>正在重新验证在线授权。</p>
-      </section>
-      <div class="kb-layout"><aside class="kb-collections"><h2>我的知识库 <span id="kb-count">0</span></h2><div id="kb-collection-list"></div></aside><section class="kb-content"><div class="kb-content-header"><div><h2 id="kb-name">从一份资料开始</h2><p id="kb-summary" class="field-note">直接导入文件，不用先建库。</p></div><div class="kb-actions"><button id="kb-rename" class="button quiet" type="button">重命名</button><button id="kb-remove" class="button quiet danger-text" type="button">删除知识库</button></div></div><div class="kb-document-toolbar"><button id="kb-import" class="button primary" type="button">导入第一份资料 ↗</button><button id="kb-note" class="button secondary" type="button">＋ 写一条资料</button><span>PDF · DOCX · Markdown · TXT，单文件 ≤ 20 MB</span></div><p id="kb-import-status" class="field-note" role="status"></p><div id="kb-documents" class="kb-documents"></div><p class="field-note">勾选的资料才参与检索。导入后可编辑提取的正文；扫描 PDF 请先做 OCR。</p></section></div>
-      <section class="kb-search-panel"><div><h2>试搜一个问题</h2><p class="field-note">按关键词匹配已启用的资料，先看看 AI 会拿到哪些片段。这里不会调用回答模型。</p></div><form id="kb-search-form" class="kb-search-form"><label class="sr-only" for="kb-query">知识库检索问题</label><input id="kb-query" placeholder="例如：我的项目为什么选择 Redis？" maxlength="20000" required><button class="button secondary" type="submit">检索资料</button></form><div id="kb-search-results"></div></section>
-      <dialog id="kb-collection-dialog" class="kb-dialog"><form id="kb-collection-form"><div class="dialog-heading"><h2 id="kb-collection-dialog-title">新建知识库</h2><button class="dialog-close" type="button" data-close-dialog="kb-collection-dialog" aria-label="关闭">×</button></div><label>知识库名称<input id="kb-collection-name" maxlength="80" required placeholder="例如：我的 RAG 项目"></label><div class="dialog-actions"><button class="button primary" type="submit">保存知识库</button></div></form></dialog>
-      <dialog id="kb-document-dialog" class="kb-dialog kb-document-dialog"><form id="kb-document-form"><div class="dialog-heading"><h2 id="kb-document-dialog-title">写一条资料</h2><button class="dialog-close" type="button" data-close-dialog="kb-document-dialog" aria-label="关闭">×</button></div><label>资料标题<input id="kb-document-title" maxlength="160" required placeholder="给资料起个容易找到的名字"></label><label>资料正文<textarea id="kb-document-text" rows="14" maxlength="500000" required placeholder="粘贴项目事实、技术笔记或你准备好的问答……"></textarea></label><div class="dialog-actions"><span id="kb-document-error" role="status"></span><button class="button primary" type="submit">保存资料</button></div></form></dialog>
+      <header class="page-header">
+        <div><h1>个人知识库</h1><p class="description">回答时参考全部已发布的资料。同名文件会替换原件，新版成功后才生效。</p></div>
+        <button id="kb-server-refresh" class="button secondary" type="button">刷新状态</button>
+      </header>
+      <div class="kb-settings">
+        <label><input id="kb-server-enabled" type="checkbox" disabled>回答时使用个人知识库</label>
+        <span id="kb-server-status" role="status"></span>
+      </div>
+      <p id="kb-server-offline" class="field-note" role="status" hidden>正在重新验证在线授权。</p>
+      <p id="kb-notice" class="field-note" role="status"></p>
+      <fieldset id="kb-server-fields">
+        <section class="kb-content" aria-labelledby="kb-live-title">
+          <div class="kb-line"><h2 id="kb-live-title">我的文档</h2>
+            <button id="kb-server-upload" class="button primary" type="button" disabled>添加文件</button></div>
+          <div class="kb-line kb-usage"><span id="kb-capacity"></span><meter id="kb-meter" min="0" max="1" value="0" aria-label="已用存储容量"></meter></div>
+          <p class="field-note" id="kb-formats"></p>
+          <ul id="kb-server-documents" class="kb-list" aria-label="服务端文档"></ul>
+        </section>
+        <section class="kb-content" aria-labelledby="kb-draft-title">
+          <div class="kb-line"><h2 id="kb-draft-title">待提交修改</h2><span id="kb-batch-quota"></span></div>
+          <p class="field-note">退出会清除草稿。提交后知识库将关闭，删除立即生效。全部处理完成后请手动开启。</p>
+          <div id="kb-upload-progress" hidden><label for="kb-progress" id="kb-progress-label"></label><progress id="kb-progress" max="100"></progress></div>
+          <ul id="kb-batch-draft" class="kb-list" aria-label="待提交的修改"></ul>
+          <button id="kb-batch-submit" class="button primary" type="button" disabled>确认提交修改</button>
+        </section>
+      </fieldset>
     </section>
     <section id="settings" class="view" hidden>
       <header class="page-header"><h1>设置</h1></header>

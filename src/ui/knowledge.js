@@ -1,203 +1,205 @@
 (() => {
+  const api = window.workbench;
   const $ = id => document.getElementById(id);
-  let state, selectedId, renameMode = false, editingDocumentId;
-
+  const switches = () => [$('kb-home-enabled'), $('kb-server-enabled')];
+  const stages = { queued: '排队中', parsing: '解析文档', chunking: '切分文本', embedding: '向量化',
+    publishing: '发布索引', ready: '已发布', failed: '处理失败' };
+  const causes = { invalid_document: '文件内容无法解析', parse_failed: '解析失败', empty_document: '未提取到有效内容',
+    embedding_failed: '向量化失败', indexing_unavailable: '索引服务暂时不可用',
+    preprocessing_failed: '预处理失败', preprocessing_timeout: '预处理超时',
+    document_too_large: '文档展开后超过处理限制', embedded_binary_in_evidence: '解析结果包含无法索引的内容', unsupported_format: '文件格式不支持', no_text: '没有可用正文' };
+  let state, signedIn = false, interview = false, offline = false, busy = false, initialized = false;
+  let generation = 0, sequence = 0, timer;
+  const size = bytes => bytes < 1024 ? bytes + ' B' : bytes < 1048576 ? (bytes / 1024).toFixed(1) + ' KiB' :
+    Number((bytes / 1048576).toFixed(2)) + ' MiB';
   function element(tag, className, text) {
     const node = document.createElement(tag);
     if (className) node.className = className;
     if (text !== undefined) node.textContent = text;
     return node;
   }
-  function report(error) { $('kb-import-status').textContent = error.message; }
-  function selected() { return state.collections.find(collection => collection.id === selectedId); }
-  function referenceList(sources) {
-    const list = element('div', 'knowledge-references');
-    for (const source of sources) {
-      const item = element('div', 'knowledge-reference');
-      item.append(element('p', 'reference-title', `[${source.citation}] ${source.title} · ${source.collectionName} · 片段 ${source.chunk}`), element('blockquote', '', source.text));
-      list.append(item);
-    }
-    return list;
+  function action(label, disabled, callback) {
+    const b = element('button', 'button secondary', label);
+    b.type = 'button';
+    b.disabled = disabled;
+    b.onclick = () => run(callback);
+    return b;
   }
-  function refresh(snapshot) {
-    state = snapshot;
-    if (!selected()) selectedId = state.collections[0]?.id;
-    $('kb-enabled').checked = state.settings.enabled; $('kb-top-k').value = state.settings.topK; $('kb-strict').checked = state.settings.strict;
-    $('kb-count').textContent = state.collections.length;
-    $('kb-collection-list').replaceChildren();
-    for (const collection of state.collections) {
-      const row = element('div', `kb-collection${collection.id === selectedId ? ' selected' : ''}`);
-      const button = element('button', 'kb-collection-select'); button.type = 'button';
-      button.append(element('strong', '', collection.name), element('small', '', `${collection.documents.length} 份资料`));
-      button.onclick = () => { selectedId = collection.id; refresh(state); };
-      const label = element('label', 'kb-collection-toggle');
-      const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.checked = collection.enabled; checkbox.setAttribute('aria-label', `启用知识库：${collection.name}`);
-      checkbox.onchange = async () => {
-        checkbox.disabled = true;
-        try { refresh(await window.workbench.updateKnowledge({ id: collection.id, name: collection.name, enabled: checkbox.checked })); }
-        catch (error) { refresh(state); report(error); }
-      };
-      label.append(checkbox); row.append(button, label); $('kb-collection-list').append(row);
+  function info(name, text, failed = false) {
+    const node = element('div', 'kb-info');
+    node.append(element('strong', '', name), element('small', failed ? 'kb-error' : '', text));
+    return node;
+  }
+  function clearServerDocuments() {
+    generation++;
+    sequence++;
+    clearTimeout(timer);
+    state = undefined;
+    busy = false;
+    $('kb-upload-progress').hidden = true;
+    for (const id of ['kb-notice','kb-progress-label','kb-batch-quota','kb-formats','kb-capacity','kb-server-status','kb-home-status']) $(id).textContent = '';
+    $('kb-server-documents').replaceChildren();
+    $('kb-batch-draft').replaceChildren();
+    $('kb-meter').value = 0;
+    for (const control of switches()) { control.checked = false; control.disabled = true; }
+    $('kb-server-upload').disabled = $('kb-batch-submit').disabled = true;
+  }
+  function setSession(active, interviewing, unavailable) {
+    signedIn = active;
+    interview = interviewing;
+    offline = unavailable;
+    render();
+  }
+  function render() {
+    const disabled = busy || offline || !signedIn || !state;
+    const frozen = interview || state?.interview_active;
+    const locked = disabled || frozen || Boolean(state?.draft.submission);
+    for (const control of switches()) {
+      control.checked = Boolean(state?.enabled);
+      control.disabled = disabled || (!state?.ready && !state?.enabled);
     }
-    const collection = selected();
-    for (const id of ['kb-rename', 'kb-remove']) $(id).disabled = !collection;
-    $('kb-import').disabled = false; $('kb-note').disabled = false;
-    $('kb-import').textContent = collection ? '导入文件 ↗' : '导入第一份资料 ↗';
-    $('kb-name').textContent = collection?.name || '从一份资料开始';
-    $('kb-summary').textContent = collection ? `${collection.documents.length} 份资料 · ${collection.enabled ? '已勾选参与检索' : '未勾选，不参与检索'}` : '直接选择文件，导入成功后会自动建立“我的资料”，不用先建库。';
-    $('kb-documents').replaceChildren();
-    if (!collection?.documents.length) {
-      const empty = element('div', 'kb-empty');
-      if (collection) empty.textContent = '这里还没有资料。导入一份文档，或写下你的第一条笔记。';
-      else {
-        empty.append(element('span', 'kb-empty-symbol', '↥'), element('h3', '', '导入你的项目介绍或学习笔记'), element('p', '', '选择 PDF、Word、Markdown 或 TXT 文件，资料会保存在本机。'));
-        const button = element('button', 'button primary', '选择文件并导入'); button.type = 'button'; button.onclick = () => $('kb-import').click(); empty.append(button);
+    $('kb-server-refresh').disabled = busy || offline;
+    $('kb-server-upload').disabled = locked;
+    if (!state) return;
+    const { documents, draft, limits, used_bytes: used, remaining_today: remaining } = state;
+    const failed = documents.some(doc => doc.stage === 'failed');
+    const status = state.ready ? (state.enabled ? '已开启，下一题将参考已发布资料' : '资料已就绪，可手动开启') :
+      failed ? '有未解决的失败变更，请重试或撤销' : state.blocked_reason === 'no_published_documents' ?
+        '当前没有可用的已发布索引' : documents.length ? '正在建库，全部完成后可手动开启' : '请先添加文件并确认提交';
+    $('kb-server-status').textContent = status + (frozen ? '。面试期间可查看、下载和切换，草稿已冻结。' : '');
+    $('kb-home-enabled').title = status;
+    $('kb-home-status').textContent = status;
+    $('kb-home-status').hidden = Boolean(state.ready);
+    $('kb-capacity').textContent = documents.length + ' / ' + limits.max_documents + ' 份文档　' + size(used) + ' / ' + size(limits.max_total_bytes);
+    $('kb-meter').max = limits.max_total_bytes;
+    $('kb-meter').value = used;
+    $('kb-formats').textContent = limits.formats.join(' · ').toUpperCase() + '　单文件上限 ' + size(limits.max_file_bytes) +
+      '　暂存上限 ' + limits.max_staged_files + ' 份、' + size(limits.max_staged_bytes) + '　每批最多 ' + limits.max_operations + ' 项';
+    $('kb-batch-quota').textContent = '今日还可提交 ' + remaining + ' / ' + limits.daily_batches + ' 次（北京时间）';
+    const list = $('kb-server-documents');
+    list.replaceChildren();
+    if (!documents.length) list.append(element('li', 'field-note', '还没有已提交的文档。'));
+    for (const doc of documents) {
+      const row = element('li');
+      const inDraft = draft.items.some(i => i.document_id === doc.document_id);
+      const isFailed = doc.stage === 'failed';
+      const retryCount = doc.retry_count ?? 0;
+      let description = size(doc.size_bytes) + ' · ' + (stages[doc.stage] || doc.stage);
+      if (doc.active_revision_id && doc.active_revision_id !== doc.latest_revision_id) description += ' · 保留已发布版本 ' + (doc.active_filename || doc.filename);
+      if (isFailed) {
+        description += ' · ' + (doc.error_message || causes[doc.error_code] || doc.error_code || '服务未提供失败详情') +
+          ' · 已重试 ' + retryCount + '/' + limits.max_retries + ' 次';
       }
-      $('kb-documents').append(empty);
+      row.append(info(doc.filename, description, isFailed));
+      if (doc.active_revision_id) row.append(action('下载原件', disabled, async () => {
+        if (await api.downloadOriginal(doc.document_id)) return '原件已保存';
+      }));
+      if (isFailed) {
+        const handle = actionName => api.resolveKnowledgeFailure(actionName, doc.document_id, doc.latest_revision_id);
+        row.append(action('重试', locked || retryCount >= limits.max_retries, () => handle('retry')),
+          action('撤销失败变更', locked, () => handle('cancel')));
+      } else if (doc.stage === 'ready') {
+        row.append(action('替换', locked || inDraft, () => add(doc.document_id)),
+          action('删除', locked || inDraft, () => api.stageKnowledgeDeletion(doc.document_id, doc.filename)));
+      }
+      list.append(row);
     }
-    for (const doc of collection?.documents || []) {
-      const row = element('div', 'kb-document-row');
-      const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.checked = doc.enabled; checkbox.setAttribute('aria-label', `启用资料：${doc.title}`);
-      checkbox.onchange = async () => {
-        checkbox.disabled = true;
-        try { refresh(await window.workbench.enableKnowledgeDocument({ collectionId: collection.id, documentId: doc.id, enabled: checkbox.checked })); }
-        catch (error) { refresh(state); report(error); }
-      };
-      const info = element('div', 'kb-document-info');
-      info.append(element('strong', '', doc.title), element('small', '', `${doc.format.toUpperCase()} · ${doc.characters.toLocaleString()} 字符 · ${new Date(doc.updatedAt).toLocaleDateString('zh-CN')}`));
-      const edit = element('button', 'text-button', '查看 / 编辑'); edit.type = 'button'; edit.onclick = () => openDocument(doc.id).catch(report);
-      const remove = element('button', 'text-button danger-text', '删除'); remove.type = 'button';
-      remove.onclick = async () => {
-        if (!window.confirm(`删除资料“${doc.title}”？本机保存的正文将被移除，原始文件不会删除。`)) return;
-        try { refresh(await window.workbench.deleteKnowledgeDocument({ collectionId: collection.id, documentId: doc.id })); }
-        catch (error) { report(error); }
-      };
-      row.append(checkbox, info, edit, remove); $('kb-documents').append(row);
+    const pending = $('kb-batch-draft');
+    pending.replaceChildren();
+    for (const item of draft.items) {
+      const row = element('li');
+      row.append(info(item.filename, { add: '待新增', replace: '待替换', delete: '待删除' }[item.op]),
+        action('撤回', locked, () => api.withdrawKnowledgeChange(item.stage_id || item.document_id)));
+      pending.append(row);
     }
-    $('kb-search-results').replaceChildren();
-  }
-  async function openDocument(id) {
-    const collection = selected();
-    editingDocumentId = id;
-    const document = id ? await window.workbench.getKnowledgeDocument({ collectionId: collection.id, documentId: id }) : { title: '', text: '' };
-    $('kb-document-dialog-title').textContent = id ? '查看 / 编辑资料' : '写一条资料';
-    $('kb-document-title').value = document.title; $('kb-document-text').value = document.text; $('kb-document-error').textContent = '';
-    $('kb-document-dialog').showModal();
+    const submit = $('kb-batch-submit');
+    submit.disabled = disabled || !draft.items.length || (!draft.submission && (frozen || !remaining));
+    submit.textContent = draft.submission ? '确认提交结果' : '确认提交修改（' + draft.items.length + ' 项）';
+    if (!remaining && !draft.submission) submit.textContent = '今日提交次数已用完';
   }
   async function refreshServerDocuments() {
-    if ($('kb-server-fields').disabled) return;
-    const toggle = $('kb-server-enabled');
+    const request = ++sequence;
+    clearTimeout(timer);
     try {
-      const result = await window.workbench.listServerKnowledge();
-      toggle.checked = result.enabled;
-      const ready = result.documents.length && result.documents.every(item => item.index_status === 'ready');
-      toggle.disabled = !ready && !result.enabled;
-      const labels = { queued: '排队中', processing: '索引处理中', ready: '可检索', failed: '处理失败，可重新上传' };
-      $('kb-server-documents').replaceChildren(...result.documents.map(document => {
-        const previous = document.active_revision_id && document.index_status !== 'ready' ? '，上一版本可检索' : '';
-        const row = element('li', '', `${document.filename} · ${labels[document.index_status] || document.index_status}${previous}`);
-        if (document.index_status === 'failed') {
-          const retry = element('button', 'button quiet', '重新上传处理');
-          retry.type = 'button';
-          retry.onclick = async () => {
-            retry.disabled = true;
-            try {
-              if (await window.workbench.uploadServerKnowledge(document.kind, document.document_id)) await refreshServerDocuments();
-            } catch (error) { $('kb-server-status').textContent = error.message; }
-            finally { retry.disabled = false; }
-          };
-          row.append(retry);
-        }
-        return row;
-      }));
-      const readyCount = result.documents.filter(item => item.index_status === 'ready').length;
-      $('kb-server-status').textContent = result.documents.length ? `已上传 ${result.documents.length} 份，${readyCount} 份就绪` : '尚未上传资料';
+      const view = await api.listServerKnowledge();
+      if (request !== sequence) return;
+      state = view;
+      render();
+      if (view.documents.some(d => !['ready', 'failed'].includes(d.stage))) {
+        timer = setTimeout(refreshServerDocuments, 2500);
+      }
     } catch (error) {
-      toggle.disabled = !toggle.checked;
-      $('kb-server-documents').replaceChildren();
-      $('kb-server-status').textContent = error.message;
+      if (request !== sequence) return;
+      $('kb-notice').textContent = error.message;
+      $('kb-server-status').textContent = '状态获取失败，当前列表可能已过期，请刷新。';
+      $('kb-home-status').hidden = false;
+      $('kb-home-status').textContent = '知识库状态获取失败，请在知识库页刷新';
     }
   }
-  function init(snapshot, serverEnabled) {
-    refresh(snapshot);
-    const toggle = $('kb-server-enabled');
-    toggle.checked = serverEnabled === true;
-    toggle.onchange = async () => {
-      const enabled = toggle.checked;
-      toggle.disabled = true;
-      try { toggle.checked = await window.workbench.toggleServerKnowledge(enabled); }
-      catch (error) { toggle.checked = !enabled; $('kb-server-status').textContent = error.message; }
-      finally { toggle.disabled = false; }
-    };
-    $('kb-server-refresh').onclick = refreshServerDocuments;
-    const upload = $('kb-server-upload');
-    upload.onclick = async () => {
-      upload.disabled = true;
-      try {
-        if (await window.workbench.uploadServerKnowledge($('kb-server-kind').value)) await refreshServerDocuments();
-      } catch (error) { $('kb-server-status').textContent = error.message; }
-      finally { upload.disabled = false; }
-    };
-    $('kb-create').onclick = () => { renameMode = false; $('kb-collection-dialog-title').textContent = '新建知识库'; $('kb-collection-name').value = ''; $('kb-collection-dialog').showModal(); };
-    $('kb-rename').onclick = () => { renameMode = true; $('kb-collection-dialog-title').textContent = '重命名知识库'; $('kb-collection-name').value = selected().name; $('kb-collection-dialog').showModal(); };
-    for (const button of document.querySelectorAll('[data-close-dialog]')) button.onclick = () => $(button.dataset.closeDialog).close();
-    $('kb-collection-form').onsubmit = async event => {
-      event.preventDefault();
-      const button = event.submitter; button.disabled = true;
-      try {
-        const name = $('kb-collection-name').value;
-        const next = renameMode ? await window.workbench.updateKnowledge({ id: selectedId, name, enabled: selected().enabled }) : await window.workbench.createKnowledge({ name });
-        if (!renameMode) selectedId = next.collections.at(-1).id;
-        refresh(next); $('kb-collection-dialog').close(); $('kb-import-status').textContent = '知识库已保存到本机';
-      } catch (error) { report(error); $('kb-collection-name').setCustomValidity(error.message); $('kb-collection-name').reportValidity(); }
-      finally { button.disabled = false; }
-    };
-    $('kb-collection-name').oninput = () => $('kb-collection-name').setCustomValidity('');
-    $('kb-remove').onclick = async () => {
-      const collection = selected();
-      if (!window.confirm(`删除知识库“${collection.name}”及其中 ${collection.documents.length} 份资料？原始文件不会删除。`)) return;
-      try { refresh(await window.workbench.deleteKnowledge(collection.id)); $('kb-import-status').textContent = '知识库已删除'; }
-      catch (error) { report(error); }
-    };
-    $('kb-note').onclick = () => openDocument().catch(report);
-    $('kb-document-form').onsubmit = async event => {
-      event.preventDefault();
-      const button = event.submitter; button.disabled = true;
-      try {
-        refresh(await window.workbench.saveKnowledgeDocument({ collectionId: selectedId, documentId: editingDocumentId, title: $('kb-document-title').value, text: $('kb-document-text').value }));
-        $('kb-document-dialog').close(); $('kb-import-status').textContent = '资料正文已保存到本机';
-      } catch (error) { $('kb-document-error').textContent = error.message; }
-      finally { button.disabled = false; }
-    };
-    $('kb-import').onclick = async () => {
-      $('kb-import').disabled = true; $('kb-import-status').textContent = '请选择文件，随后将在本机提取文字……';
-      try {
-        const result = await window.workbench.importKnowledgeFiles(selectedId);
-        refresh(result.snapshot);
-        $('kb-import-status').textContent = result.imported || result.errors.length ? `已导入 ${result.imported} 份资料${result.errors.length ? `\n${result.errors.join('\n')}` : ''}` : '已取消导入';
-      } catch (error) { report(error); }
-      finally { $('kb-import').disabled = false; }
-    };
-    $('kb-settings-form').onsubmit = async event => {
-      event.preventDefault();
-      const button = event.submitter; button.disabled = true;
-      try { refresh(await window.workbench.saveKnowledgeSettings({ enabled: $('kb-enabled').checked, topK: Number($('kb-top-k').value), strict: $('kb-strict').checked })); $('kb-settings-status').textContent = '已保存，用于后续问题'; }
-      catch (error) { $('kb-settings-status').textContent = error.message; }
-      finally { button.disabled = false; }
-    };
-    $('kb-search-form').onsubmit = async event => {
-      event.preventDefault();
-      try {
-        const sources = await window.workbench.searchKnowledge($('kb-query').value);
-        $('kb-search-results').replaceChildren(element('p', 'field-note', sources.length ? `找到 ${sources.length} 段相关资料${state.settings.enabled ? '' : '；当前尚未开启回答参考'}` : '没有匹配的资料。可以换用文档中的关键词，或检查资料是否已勾选。'), referenceList(sources));
-      } catch (error) { $('kb-search-results').replaceChildren(element('p', 'field-note', error.message)); }
-    };
+  async function run(work) {
+    if (busy) return;
+    const owner = generation;
+    busy = true;
+    sequence++;
+    clearTimeout(timer);
+    $('kb-notice').textContent = '';
+    render();
+    let message;
+    try { message = await work(); }
+    catch (error) { message = error.message; }
+    finally {
+      if (owner === generation) {
+        busy = false;
+        $('kb-upload-progress').hidden = true;
+        if (typeof message === 'string') $('kb-notice').textContent = message;
+        render();
+        await refreshServerDocuments();
+      }
+    }
   }
-  function showSources(article, knowledge) {
-    if (!knowledge.enabled) return;
+  async function add(id) {
+    const errors = await api.uploadServerKnowledge(id);
+    return errors.join('\n');
+  }
+  function init() {
+    if (!initialized) {
+      initialized = true;
+      api.onKnowledgeProgress(({ filename, percent }) => {
+        $('kb-upload-progress').hidden = false;
+        $('kb-progress-label').textContent = filename + ' · ' + (percent === 100 ? '已暂存 100%' : '上传中 ' + percent + '%');
+        $('kb-progress').value = percent;
+      });
+      for (const control of switches()) control.onchange = () => {
+        const requested = control.checked;
+        const current = state;
+        void run(async () => { current.enabled = await api.toggleServerKnowledge(requested); });
+      };
+      $('kb-server-upload').onclick = () => run(() => add());
+      $('kb-server-refresh').onclick = () => run(() => {});
+      $('kb-batch-submit').onclick = () => run(async () => {
+        const current = state;
+        await api.submitKnowledgeBatch();
+        current.enabled = false;
+        return '提交成功。知识库已关闭，资料就绪后请手动开启。';
+      });
+    }
+    void refreshServerDocuments();
+  }
+  function showSources(article, event) {
+    if (!event.enabled) return;
     const details = element('details', 'answer-sources');
-    details.append(element('summary', '', knowledge.sources.length ? `已向 AI 提供 ${knowledge.sources.length} 段参考资料` : `知识库未命中${knowledge.strict ? ' · 仅依据资料回答' : ''}`), referenceList(knowledge.sources));
+    const label = { no_evidence: '未命中相关资料，已使用通用回答', knowledge_changed: '资料已变更，请重新开启知识库',
+      knowledge_not_ready: '知识库尚未就绪，已使用通用回答' };
+    if (['knowledge_changed','knowledge_not_ready'].includes(event.reason)) void refreshServerDocuments();
+    details.append(element('summary', '', event.sources.length ? '本题参考了 ' + event.sources.length + ' 个候选片段' :
+      label[event.reason] || '检索暂不可用，已使用通用回答'));
+    for (const source of event.sources) {
+      const item = element('div', 'knowledge-reference');
+      item.append(element('p', 'reference-title', '[' + source.citation + '] ' + source.title),
+        element('blockquote', '', source.text));
+      details.append(item);
+    }
     article.querySelector('.answer-body').before(details);
   }
-  window.KnowledgeUI = { init, showSources, refreshServerDocuments };
+  window.KnowledgeUI = { init, showSources, refreshServerDocuments, clearServerDocuments, setSession };
 })();
