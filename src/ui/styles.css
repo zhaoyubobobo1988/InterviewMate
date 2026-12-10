@@ -445,12 +445,7 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent); }
 .kb-info .kb-error { color: #a03920; }
 .kb-list .button { padding: 7px 10px; }
 #kb-upload-progress:not([hidden]) { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; overflow-wrap: anywhere; }
-.knowledge-references { margin-top: 13px; }
-.knowledge-reference { margin-top: 12px; padding: 13px 15px; border-left: 2px solid #cfab88; background: #f5f1e9; border-radius: 0 6px 6px 0; }
-.reference-title { margin: 0 0 8px; font-size: 10px; color: #8e704f; overflow-wrap: anywhere; }
-.knowledge-reference blockquote { margin: 0; font-size: 11px; line-height: 1.9; color: #88745b; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; }
-.answer-sources { margin: 0 0 17px; font-size: 10px; color: #a28260; }
-.answer-sources summary { cursor: pointer; line-height: 1.9; }
+.answer-knowledge-status { margin: 0 0 17px; font-size: 11px; color: #795b36; }
 .dialog-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 22px; }
 .dialog-heading h2 { font-family: var(--serif); font-size: 24px; font-weight: 500; }
 .dialog-close { font-size: 24px; background: none; border: 0; color: #9c8668; padding: 0 5px; }

@@ -62,7 +62,9 @@ class ServerAnswers {
   async answer(provider, payload, question, onEvent, signal, ids = {}, version = null) {
     if (!provider.interviewId) throw new Error('请先开始面试');
     signal.throwIfAborted();
-    const headers = { ...serviceHeaders(provider), 'Content-Type': 'application/json' };
+    const headers = {
+      ...serviceHeaders(provider), 'Content-Type': 'application/json', 'X-InterviewMate-Knowledge-Status': '1',
+    };
     const send = (route, body) => this.fetchService(provider.baseUrl + route, {
       method: 'POST', signal, headers, body: JSON.stringify(body),
     });

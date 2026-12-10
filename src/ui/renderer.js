@@ -735,7 +735,7 @@ window.workbench.onAnswer(event => {
   const card = currentAnswer?.id === event.id ? currentAnswer : automaticAnswers.get(event.id);
   if (!card) return;
   if (event.type === 'knowledge') {
-    window.KnowledgeUI.showSources(card.article, event);
+    window.KnowledgeUI.showKnowledgeStatus(card.article, event);
   } else if (event.type === 'queued' || event.type === 'start') {
     card.waiting = event.type === 'queued'; queueStatus();
     if (event.question) card.title.textContent = event.question;

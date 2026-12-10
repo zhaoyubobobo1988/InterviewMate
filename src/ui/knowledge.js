@@ -207,21 +207,17 @@
     }
     void refreshServerDocuments();
   }
-  function showSources(article, event) {
+  function showKnowledgeStatus(article, event) {
     if (!event.enabled) return;
-    const details = element('details', 'answer-sources');
-    const label = { no_evidence: '未命中相关资料，已使用通用回答', knowledge_changed: '资料已变更，请重新开启知识库',
-      knowledge_not_ready: '知识库尚未就绪，已使用通用回答' };
-    if (['knowledge_changed','knowledge_not_ready'].includes(event.reason)) void refreshServerDocuments();
-    details.append(element('summary', '', event.sources.length ? '本题参考了 ' + event.sources.length + ' 个候选片段' :
-      label[event.reason] || '检索暂不可用，已使用通用回答'));
-    for (const source of event.sources) {
-      const item = element('div', 'knowledge-reference');
-      item.append(element('p', 'reference-title', '[' + source.citation + '] ' + source.title),
-        element('blockquote', '', source.text));
-      details.append(item);
-    }
-    article.querySelector('.answer-body').before(details);
+    if (['knowledge_changed', 'knowledge_not_ready'].includes(event.reason)) void refreshServerDocuments();
+    const status = event.status || (event.sources?.length ? 'provided'
+      : event.reason === 'no_evidence' ? 'no_evidence' : 'unavailable');
+    const label = {
+      provided: '已提供知识库资料',
+      no_evidence: '通用回答',
+      unavailable: '知识库暂不可用',
+    }[status];
+    if (label) article.querySelector('.answer-body').before(element('p', 'answer-knowledge-status', label));
   }
-  window.KnowledgeUI = { init, showSources, refreshServerDocuments, clearServerDocuments, setSession };
+  window.KnowledgeUI = { init, showKnowledgeStatus, refreshServerDocuments, clearServerDocuments, setSession };
 })();

@@ -20,6 +20,7 @@ async function verify() {
       const payload=JSON.parse(options.body);
       const route=new URL(url).pathname;
       assert.equal(route,'/v1/answers/stream');
+      assert.equal(options.headers['X-InterviewMate-Knowledge-Status'], '1');
       requests.push({route, ...payload});
       return new Response('data: '+JSON.stringify({type:'done',question_id:payload.question_id})+'\n\n',
         {headers:{'content-type':'text/event-stream'}});
