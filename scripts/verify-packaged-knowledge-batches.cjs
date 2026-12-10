@@ -42,13 +42,14 @@ async function renderer() {
   expect('single-page',document.querySelectorAll('[data-view="knowledge"]').length===1 && !document.querySelector('#kb-search,#kb-note'));
   expect('server-limits',$('kb-formats').textContent.includes('7 MiB') && $('kb-capacity').textContent.includes('11') &&
     $('kb-batch-quota').textContent.includes('2 / 4'));
+  expect('management-only', byText('替换') && byText('删除') && !/下载|预览/.test(list.textContent));
   expect('draft-visible',$('kb-batch-draft').textContent.includes('待删除'));
   home.click();
   await new Promise(resolve => setTimeout(resolve,0));
   expect('shared-enable',home.checked && kb.checked && view.enabled);
   ui.setSession(true,true,false);
   expect('freeze',$('kb-server-upload').disabled && $('kb-batch-submit').disabled &&
-    $('kb-batch-draft').querySelector('button').disabled && !byText('下载原件').disabled && !kb.disabled);
+    $('kb-batch-draft').querySelector('button').disabled && byText('替换').disabled && byText('删除').disabled && !kb.disabled);
   kb.click();
   await new Promise(resolve => setTimeout(resolve,0));
   expect('disable-in-interview',!home.checked && !kb.checked);
@@ -59,20 +60,26 @@ async function renderer() {
   await $('kb-batch-submit').onclick();
   expect('commit-reset',!kb.checked && !$('kb-batch-draft').children.length);
   view.ready=false;
-  const doc = view.documents[0];
-  doc.latest_revision_id='next';
-  for(const [stage,label] of Object.entries({queued:'排队中',parsing:'解析文档',chunking:'切分文本',embedding:'向量化',publishing:'发布索引'})){
-    doc.stage=stage;
+  const pending=$('kb-update-list'), actions=$('kb-update-actions');
+  const control=t=>[...actions.querySelectorAll('button')].find(b=>b.textContent===t);
+  const item={op:'replace',filename:'新的资料.md'};
+  view.current_batch={status:'processing',operations:[item,{op:'delete',filename:'删除.md',stage:'pending_delete'}]};
+  for(const [stage,label] of Object.entries({queued:'排队中',parsing:'解析文档',chunking:'切分文本',embedding:'向量化',publishing:'发布索引',prepared:'等待整批发布'})){
+    item.stage=stage;
     await ui.refreshServerDocuments();
-    expect(stage,list.textContent.includes(label) && !list.textContent.includes('%') && kb.disabled);
+    expect(stage,pending.textContent.includes(label) && !pending.textContent.includes('%') && kb.disabled &&
+      list.textContent.includes('已发布的资料') && !list.textContent.includes(item.filename) && byText('删除').disabled);
   }
-  Object.assign(doc,{stage:'failed',error_code:'empty_document',retry_count:2});
+  view.ready=true;
+  Object.assign(item,{stage:'failed',error_code:'empty_document'});
+  Object.assign(view.current_batch,{status:'failed',retry_count:2});
   await ui.refreshServerDocuments();
-  expect('failure-limit',list.textContent.includes('未提取到有效内容') && byText('重试').disabled && !byText('撤销失败变更').disabled && !byText('下载原件').disabled);
+  expect('failure-limit',pending.textContent.includes('未提取到有效内容') && pending.textContent.includes('未删除') &&
+    control('整批重试').disabled && !control('放弃本次更新').disabled && !kb.disabled && !kb.checked);
   ui.setSession(true,true,false);
-  expect('failure-frozen',byText('撤销失败变更').disabled);
+  expect('failure-frozen',control('放弃本次更新').disabled && !kb.disabled);
   ui.clearServerDocuments();
-  expect('account-reset',!list.textContent && !$('kb-batch-quota').textContent && !home.checked && home.disabled);
+  expect('account-reset',!list.textContent && !pending.textContent && !$('kb-batch-quota').textContent && !home.checked && home.disabled);
   return passed;
 }
 app.whenReady().then(async () => {

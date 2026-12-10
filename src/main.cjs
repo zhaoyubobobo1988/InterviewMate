@@ -383,8 +383,8 @@ if (primaryInstance) app.whenReady().then(async () => {
   handle('server-knowledge:stage-delete', ({ documentId, filename }) => currentLibrary().removeDocument(documentId, filename));
   handle('server-knowledge:withdraw', id => currentLibrary().withdraw(id));
   handle('server-knowledge:submit', () => currentLibrary().submit());
-  handle('server-knowledge:resolve', ({ action, documentId, revisionId }) =>
-    currentLibrary().resolveFailure(action, documentId, revisionId));
+  handle('server-knowledge:resolve', ({ action, batchId, retryCount }) =>
+    currentLibrary().resolveFailure(action, batchId, retryCount));
   handle('server-knowledge:upload', async documentId => {
     const owner = currentLibrary();
     if (business.interview) throw new Error('面试期间不能修改资料');
@@ -398,21 +398,6 @@ if (primaryInstance) app.whenReady().then(async () => {
     if (selected.canceled) return [];
     if (owner !== library) throw new Error('账号已切换');
     return owner.addFiles(selected.filePaths, documentId);
-  });
-  handle('server-knowledge:download', async documentId => {
-    const owner = currentLibrary();
-    const { documents } = await owner.list();
-    const doc = documents.find(d => d.document_id === documentId && d.active_revision_id);
-    if (!doc || library !== owner) throw new Error('没有可下载的已发布版本');
-    const selected = await dialog.showSaveDialog(window, {
-      title: '保存已发布原件', defaultPath: path.basename(doc.active_filename || doc.filename).replace(/[<>:"|?*]/g, '_'),
-    });
-    if (selected.canceled) return false;
-    if (library !== owner) throw new Error('账号已切换');
-    const data = await owner.download(documentId);
-    if (library !== owner) throw new Error('账号已切换');
-    await fs.writeFile(selected.filePath, data);
-    return true;
   });
   handle('audio:transcribe', async input => {
     if (!input || !(input.pcm instanceof ArrayBuffer) || !input.pcm.byteLength || input.pcm.byteLength > MAX_AUDIO_BYTES || input.pcm.byteLength % 2) throw new Error('音频必须为不超过 5 分钟的 16 kHz 单声道 Int16 PCM');

@@ -7,17 +7,17 @@ const { headers } = require('./core.cjs');
 
 const reasons = {
   document_quota_reached: '已达到文档数量上限', document_storage_quota_reached: '已达到个人知识库容量上限',
-  document_processing: '该文档正在处理', document_not_failed: '只有失败的文档可以重试',
+  document_processing: '该文档正在处理', batch_in_progress: '请等待本次更新完成',
   document_name_conflict: '文件名与其他资料冲突', rag_document_queue_full: '处理队列已满，请稍后重试',
-  rag_unavailable: '个人知识库暂不可用', interview_in_progress: '面试期间草稿已冻结，可查看、下载和切换知识库',
+  rag_unavailable: '个人知识库暂不可用', interview_in_progress: '面试期间草稿已冻结，可查看文档状态和切换知识库',
   knowledge_not_ready: '知识库尚未就绪', retry_limit_reached: '已达到本次变更的重试上限',
   invalid_document_size: '文件为空或超过单文件限制', invalid_document_type: '不支持此文件格式',
   staged_file_not_found: '暂存文件已过期或不可用，请撤回后重新添加', daily_batch_limit_reached: '今日提交次数已用完',
 };
 
-async function decode(response, binary = false) {
+async function decode(response) {
   if (response.status === 204) return null;
-  if (response.ok) return binary ? Buffer.from(await response.arrayBuffer()) : response.json();
+  if (response.ok) return response.json();
   const value = await response.json().catch(() => ({}));
   const detail = value.detail ?? value;
   const error = new Error(reasons[detail.code] || detail.message || detail.messages?.join('，') || ('知识库请求失败 HTTP ' + response.status));
@@ -88,14 +88,19 @@ class CampusLibrary {
     this.closed = false;
   }
 
-  async request(resource, method = 'GET', data, binary = false) {
+  async request(resource, method = 'GET', data) {
     const h = headers(this.provider);
     if (data) h['Content-Type'] = 'application/json';
     const response = await this.fetchService(this.provider.baseUrl + '/knowledge' + resource, {
       method, headers: h, body: data ? JSON.stringify(data) : undefined, redirect: 'error',
       signal: AbortSignal.timeout(resource.endsWith('/discard') ? 5000 : 45000),
     });
-    return decode(response, binary);
+    const result = await decode(response);
+    if (resource === '/documents' && (!Array.isArray(result?.documents) || !Array.isArray(result?.limits?.formats) ||
+        !Number.isSafeInteger(result.limits.max_file_bytes) || result.limits.max_file_bytes <= 0)) {
+      throw new Error('知识库服务未返回文件限制，暂时无法添加文件。请在服务更新后刷新。');
+    }
+    return result;
   }
 
   run(action, edit = false) {
@@ -223,13 +228,13 @@ class CampusLibrary {
     return this.inFlight;
   }
 
-  resolveFailure(action, id, revision) {
+  resolveFailure(action, batchId, retryCount) {
     if (!['retry', 'cancel'].includes(action)) throw new Error('不支持此操作');
-    return this.run(() => this.request('/documents/' + uuid(id) + '/' + action, 'POST', { revision_id: uuid(revision) }), true);
-  }
-
-  download(id) {
-    return this.request('/documents/' + uuid(id) + '/download', 'GET', undefined, true);
+    return this.run(async () => {
+      const result = await this.request('/batches/' + uuid(batchId) + '/' + action, 'POST', { retry_count: retryCount });
+      if (action === 'retry') await this.disable();
+      return result;
+    }, true);
   }
 
   async close() {

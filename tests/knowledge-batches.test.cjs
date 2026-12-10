@@ -23,8 +23,12 @@ async function setup(t) {
     state.requests.push([req.method, route]);
     const json = value => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(value)); };
     if (req.headers.authorization !== 'Bearer fixture') return res.writeHead(401).end();
-    if (route === '/documents') return json({ ready: state.live, knowledge_version: state.version,
-      documents: [{ document_id: state.old, filename: 'a.md' }], limits: { max_file_bytes: 300000 } });
+    if (route === '/documents') {
+      const documents = [{ document_id: state.old, filename: 'a.md' }];
+      if (state.oldInterface) return json({ ready: state.live, documents });
+      return json({ ready: state.live, knowledge_version: state.version, documents,
+        limits: { formats: ['md'], max_file_bytes: 300000 } });
+    }
     if (route === '/activate') {
       if (!state.live) { res.statusCode = 409; return json({code: 'knowledge_not_ready'}); }
       return json({ knowledge_version: state.version });
@@ -39,7 +43,6 @@ async function setup(t) {
       if (state.loseUpload) { state.loseUpload = false; return res.destroy(); }
       return json(stage);
     }
-    if (route.endsWith('/download')) return res.end(content);
     if (route === '/batches') {
       state.posts++;
       const payload = JSON.parse(body);
@@ -72,11 +75,23 @@ async function setup(t) {
     fetchService: fetch, savedVersion, saveVersion: async v => state.saved.push(v),
     editingAllowed: () => !state.active, progress: event => state.progress.push(event),
   });
-  return { state, files, content, make, kb: make() };
+  return { state, files, make, kb: make() };
 }
 
+test('旧接口缺少文件限制时提示升级，服务更新后可正常上传', async t => {
+  const { state, files, kb } = await setup(t);
+  state.oldInterface = true;
+  await assert.rejects(kb.list(), /知识库服务未返回文件限制/);
+  await assert.rejects(kb.addFiles(files), /知识库服务未返回文件限制/);
+  assert.deepEqual(state.requests, [['GET', '/documents'], ['GET', '/documents']]);
+  state.oldInterface = false;
+  assert.equal((await kb.list()).ready, true);
+  assert.deepEqual(await kb.addFiles(files), []);
+  assert.equal(state.stages.length, 2);
+});
+
 test('多文件真实 HTTP 上传、逐份进度、同名替换、混合删除与双击幂等', async t => {
-  const { state, files, content, kb } = await setup(t);
+  const { state, files, kb } = await setup(t);
   await kb.toggle(true);
   assert.deepEqual(await kb.addFiles(files), []);
   await kb.removeDocument(state.other, 'old.md');
@@ -87,7 +102,7 @@ test('多文件真实 HTTP 上传、逐份进度、同名替换、混合删除�
     assert.ok(steps.includes(0) && steps.at(-1) === 100 && steps.some(n => n > 0 && n < 100));
     assert.equal(state.stages[i].draft_id, kb.draftId);
   }
-  assert.deepEqual(await kb.download(state.old), content);
+  assert.equal(typeof kb.download, 'undefined');
   const [a,b] = await Promise.all([kb.submit(),kb.submit()]);
   assert.deepEqual(a,b);
   assert.equal(state.posts,1);
@@ -141,8 +156,8 @@ test('独立草稿、面试冻结与退出清理只使用当前 draft_id', async
   await assert.rejects(kb.submit(),/不能提交/);
   await assert.rejects(kb.withdraw(kb.items[0].stage_id),/冻结/);
   await assert.rejects(kb.removeDocument(state.other,'other.md'),/冻结/);
-  await assert.rejects(kb.resolveFailure('retry',state.old,state.other),/冻结/);
-  await assert.rejects(kb.resolveFailure('cancel',state.old,state.other),/冻结/);
+  await assert.rejects(kb.resolveFailure('retry',state.old,0),/冻结/);
+  await assert.rejects(kb.resolveFailure('cancel',state.old,0),/冻结/);
   assert.equal((await kb.list()).draft.items.length,2);
   state.active=false;
   await kb.withdraw(kb.items[0].stage_id);
@@ -153,24 +168,27 @@ test('独立草稿、面试冻结与退出清理只使用当前 draft_id', async
   await assert.rejects(kb.list(),/切换/);
 });
 
-test('拒绝提交后可编辑，重试与撤销仅携带指定版本', async t => {
+test('拒绝提交后可编辑，整批重试重置启用偏好，放弃不重置', async t => {
   const {state,kb} = await setup(t);
   await kb.removeDocument(state.other,'a.md');
   state.reject=true;
   await assert.rejects(kb.submit(),/次数/);
   await kb.withdraw(state.other);
   for (const action of ['retry','cancel']) {
-    assert.deepEqual(await kb.resolveFailure(action,state.old,state.other),{revision_id:state.other});
+    await kb.toggle(true);
+    assert.deepEqual(await kb.resolveFailure(action,state.old,0),{retry_count:0});
+    assert.deepEqual(state.requests.at(-1),['POST','/batches/'+state.old+'/'+action]);
+    assert.equal((await kb.list()).enabled,action==='cancel');
   }
   assert.equal(state.posts,1);
-  assert.throws(() => kb.download('../private'), /无效/);
+  await assert.rejects(kb.resolveFailure('retry','../private',state.other), /无效/);
 });
 
 test('校园打包源码没有本地解析、旧协议、草稿文件或本机检索入口',async () => {
   const source = path.join(__dirname,'../src');
   const paths = (await fs.readdir(source,{recursive:true})).filter(name => /\.(cjs|js|html)$/.test(name));
   const all = (await Promise.all(paths.map(name => fs.readFile(path.join(source,name),'utf8')))).join('\n');
-  assert.doesNotMatch(all,/knowledge\.json|knowledge-drafts\.json|contextId|\/answer-context|knowledge:search|kb-note|kb-strict|kb-top-k|mammoth|pdf-parse|资料类别/);
+  assert.doesNotMatch(all,/knowledge\.json|knowledge-drafts\.json|contextId|\/answer-context|knowledge:search|kb-note|kb-strict|kb-top-k|mammoth|pdf-parse|资料类别|server-knowledge:(download|preview)|downloadOriginal|previewOriginal|下载原件|预览原件/);
   assert.equal(paths.includes('knowledge.cjs'),false);
 });
 

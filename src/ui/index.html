@@ -166,7 +166,7 @@
     </section>
     <section id="knowledge" class="view" hidden>
       <header class="page-header">
-        <div><h1>个人知识库</h1><p class="description">回答时参考全部已发布的资料。同名文件会替换原件，新版成功后才生效。</p></div>
+        <div><h1>个人知识库</h1><p class="description">回答时参考全部已发布的资料。同名文件自动替换，所有修改在整批成功后一起生效。</p></div>
         <button id="kb-server-refresh" class="button secondary" type="button">刷新状态</button>
       </header>
       <div class="kb-settings">
@@ -183,9 +183,14 @@
           <p class="field-note" id="kb-formats"></p>
           <ul id="kb-server-documents" class="kb-list" aria-label="服务端文档"></ul>
         </section>
+        <section class="kb-content" id="kb-update" aria-labelledby="kb-update-title" hidden>
+          <h2 id="kb-update-title"></h2>
+          <ul id="kb-update-list" class="kb-list" aria-label="本次更新进度" aria-live="polite"></ul>
+          <div id="kb-update-actions"></div>
+        </section>
         <section class="kb-content" aria-labelledby="kb-draft-title">
           <div class="kb-line"><h2 id="kb-draft-title">待提交修改</h2><span id="kb-batch-quota"></span></div>
-          <p class="field-note">退出会清除草稿。提交后知识库将关闭，删除立即生效。全部处理完成后请手动开启。</p>
+          <p class="field-note">退出会清除草稿。提交后知识库将关闭。整批失败会保留原有文档，更新结束后请手动开启。</p>
           <div id="kb-upload-progress" hidden><label for="kb-progress" id="kb-progress-label"></label><progress id="kb-progress" max="100"></progress></div>
           <ul id="kb-batch-draft" class="kb-list" aria-label="待提交的修改"></ul>
           <button id="kb-batch-submit" class="button primary" type="button" disabled>确认提交修改</button>

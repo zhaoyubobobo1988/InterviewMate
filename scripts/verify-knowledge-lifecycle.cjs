@@ -29,7 +29,7 @@ async function main(){
   async function settled(kb) {
     for(let i=0;i<180;i++){
       const v = await kb.list();
-      if (v.documents.length && v.documents.every(doc=>['failed','ready'].includes(doc.stage))) return v;
+      if (!v.current_batch || v.current_batch.status === 'failed') return v;
       await sleep(400);
     }
     throw new Error('task did not settle');
@@ -41,7 +41,11 @@ async function main(){
   try {
     const original=await device(team), kb=library(original);
     const start = await kb.list();
-    assert.deepEqual(await kb.addFiles([good,bad]),[]);
+    const fixed=path.join(root,'不变.md'), removed=path.join(root,'删除.md');
+    await fs.writeFile(fixed,'稳定文档，仅验证原件和索引复用。');
+    await fs.writeFile(removed,'测试成功切换前保留，切换后删除。');
+    assert.deepEqual(await kb.addFiles([good,fixed,removed]),[]);
+    assert.equal((await kb.list()).documents.length,0);
     const http=kb.fetchService;
     let captured, submits=0;
     kb.fetchService=async(url,options)=>{
@@ -61,61 +65,67 @@ async function main(){
     assert.equal((await kb.request('/batches','POST',captured)).batch_id,receipt.batch_id);
     assert.equal((await kb.request('/drafts/'+captured.draft_id+'/discard','POST',{})).discarded,0);
     report.droppedResponseAndIdempotentReplay=true;
-    const mixed=await settled(kb);
-    const a=mixed.documents.find(d=>d.stage==='ready'), b=mixed.documents.find(d=>d.stage==='failed');
-    assert.ok(a && b);
-    assert.equal(mixed.ready,false);
-    assert.equal(mixed.remaining_today,start.remaining_today-1);
-    assert.equal((await kb.download(a.document_id)).toString(),text);
-    await assert.rejects(kb.toggle(true),{status:409});
-    report.partial={ready:1,failed:1,blocked:mixed.blocked_reason,error:b.error_code};
-    for(let i=1;i<=mixed.limits.max_retries;i++){
-      await kb.resolveFailure('retry',b.document_id,b.latest_revision_id);
-      const after=await settled(kb), failed=after.documents.find(d=>d.document_id===b.document_id);
-      assert.equal(failed.latest_revision_id,b.latest_revision_id);
-      assert.equal(failed.retry_count,i);
-      assert.equal(after.remaining_today,mixed.remaining_today);
-    }
-    await assert.rejects(kb.resolveFailure('retry',b.document_id,b.latest_revision_id),{status:409});
-    report.retries={sameRevision:true,maximum:mixed.limits.max_retries,excessStatus:409,unchangedQuota:mixed.remaining_today};
-    await kb.resolveFailure('cancel',b.document_id,b.latest_revision_id);
-    assert.equal((await kb.list()).ready,true);
-    assert.equal((await kb.list()).enabled,false);
+    const before=await settled(kb);
+    assert.ok(before.ready && !before.enabled && before.documents.length===3);
+    assert.equal(before.remaining_today,start.remaining_today-1);
     await kb.toggle(true);
     const previous=kb.enabledVersion;
-    await fs.writeFile(good,'  \n');
-    assert.deepEqual(await kb.addFiles([good]),[]);
-    assert.equal((await kb.list()).enabled,true);
-    assert.equal(kb.items[0].op,'replace');
-    await kb.submit();
-    const replacing=await settled(kb);
-    assert.equal(replacing.ready,false);
-    assert.equal(replacing.enabled,false);
-    const r=replacing.documents[0];
-    assert.equal(r.active_revision_id,a.active_revision_id);
-    assert.notEqual(r.latest_revision_id,a.active_revision_id);
-    assert.equal((await kb.download(a.document_id)).toString(),text);
-    await kb.resolveFailure('cancel',a.document_id,r.latest_revision_id);
-    const restored=await kb.list();
-    assert.equal(restored.documents[0].latest_revision_id,a.active_revision_id);
-    assert.ok(restored.ready && !restored.enabled && previous!==restored.knowledge_version);
-    report.failedReplacement={oldBytesIntact:true,oldRevisionRestored:true,manualActivationRequired:true};
-    await kb.removeDocument(a.document_id,a.filename);
-    assert.deepEqual(await kb.addFiles([other]),[]);
-    await kb.submit();
-    const pending=await kb.list();
-    assert.equal(pending.documents.length,1);
-    assert.notEqual(pending.documents[0].document_id,a.document_id);
-    await assert.rejects(kb.download(a.document_id),{status:404});
-    report.mixedDelete={oldDownload:404,siblingStage:pending.documents[0].stage};
-    const published=await settled(kb);
-    assert.ok(published.ready && !published.enabled);
-    assert.equal(published.remaining_today,0);
-    const target=published.documents[0];
+    const doc=(view,file)=>view.documents.find(d=>d.filename===path.basename(file));
+    const b=doc(before,removed);
+    const refs=view=>view.documents.map(d=>d.active_revision_id).sort();
+    const prepare=async extra=>{
+      await fs.writeFile(good,'更新后的合成项目使用乙组传感器。');
+      assert.deepEqual(await kb.addFiles([good,extra]),[]);
+      await kb.removeDocument(b.document_id,b.filename);
+      assert.deepEqual(kb.items.map(i=>i.op),['replace','add','delete']);
+      assert.equal((await kb.list()).enabled,true);
+      const receipt=await kb.submit();
+      assert.equal(kb.enabledVersion,null);
+      const building=await kb.list();
+      if(building.current_batch && building.current_batch.status!=='failed'){
+        assert.equal(building.ready,false);
+        assert.deepEqual(refs(building),refs(before));
+        report.observedBuild=true;
+      }
+      return receipt;
+    };
+    const failed=await prepare(bad);
+    const rollback=await settled(kb);
+    assert.equal(rollback.current_batch.status,'failed');
+    assert.deepEqual(refs(rollback),refs(before));
+    assert.ok(rollback.ready && !rollback.enabled && previous!==rollback.knowledge_version);
+    assert.equal(rollback.remaining_today,before.remaining_today-1);
+    assert.doesNotMatch(JSON.stringify(rollback),/object_key|download_url|preview_url/);
     const second=await device(ids());
     const foreign=library(second);
     assert.equal((await foreign.list()).documents.length,0);
-    await assert.rejects(foreign.download(target.document_id),{status:404});
+    await assert.rejects(foreign.resolveFailure('retry',failed.batch_id,0),{status:404});
+    report.rollback={preserved:3,manualActivation:true,operations:rollback.current_batch.operations.map(x=>[x.op,x.stage,x.error_code])};
+    for(let i=1;i<=rollback.limits.max_retries;i++){
+      await kb.toggle(true);
+      await kb.resolveFailure('retry',failed.batch_id,i-1);
+      const retry=await settled(kb);
+      assert.ok(retry.ready && !retry.enabled);
+      assert.equal(retry.current_batch.batch_id,failed.batch_id);
+      assert.equal(retry.current_batch.retry_count,i);
+      assert.equal(retry.remaining_today,rollback.remaining_today);
+      assert.deepEqual(refs(retry),refs(before));
+    }
+    await assert.rejects(kb.resolveFailure('retry',failed.batch_id,rollback.limits.max_retries),{status:409});
+    report.retries={sameBatch:true,maximum:rollback.limits.max_retries,excessStatus:409,unchangedQuota:rollback.remaining_today};
+    await kb.toggle(true);
+    await prepare(other);
+    const published=await settled(kb);
+    assert.ok(published.ready && !published.enabled && !published.current_batch);
+    assert.equal(published.remaining_today,0);
+    assert.equal(published.documents.length,3);
+    assert.ok(!doc(published,removed) && doc(published,other));
+    assert.equal(doc(published,fixed).active_revision_id,doc(before,fixed).active_revision_id);
+    assert.equal(doc(published,good).document_id,doc(before,good).document_id);
+    assert.notEqual(doc(published,good).active_revision_id,doc(before,good).active_revision_id);
+    await assert.rejects(kb.request('/batches/'+failed.batch_id),{status:404});
+    report.mixedChange={retained:1,added:1,replaced:1,removed:1,noOldFailure:true};
+    const target=published.documents[0];
     assert.deepEqual(await kb.addFiles([other]),[]);
     const oldDraft=kb.draftId;
     const newDevice=library(await device(team,false));
@@ -127,7 +137,7 @@ async function main(){
     assert.equal((await newDevice.request('/drafts/'+oldDraft+'/discard','POST',{})).discarded,0);
     await assert.rejects(newDevice.request('/staged-files/'+kb.items[0].stage_id+'?draft_id='+oldDraft,'DELETE'),{status:404});
     assert.equal((await foreign.request('/drafts/'+oldDraft+'/discard','POST',{})).discarded,0);
-    report.isolation={foreignDownload:404,oldLogin:401,newDeviceDocuments:fromCloud.documents.length,
+    report.isolation={foreignRetry:404,oldLogin:401,newDeviceDocuments:fromCloud.documents.length,
       newDeviceDisabled:true,newDeviceDraftItems:0,otherLoginDiscarded:0};
     accounts.shift(); // explicitly revoked by signing into the same synthetic account on another device
     await newDevice.close(); await foreign.close();

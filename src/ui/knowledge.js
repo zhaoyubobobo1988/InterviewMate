@@ -3,8 +3,8 @@
   const $ = id => document.getElementById(id);
   const switches = () => [$('kb-home-enabled'), $('kb-server-enabled')];
   const stages = { queued: '排队中', parsing: '解析文档', chunking: '切分文本', embedding: '向量化',
-    publishing: '发布索引', ready: '已发布', failed: '处理失败' };
-  const causes = { invalid_document: '文件内容无法解析', parse_failed: '解析失败', empty_document: '未提取到有效内容',
+    publishing: '发布索引', prepared: '已准备，等待整批发布', pending_delete: '等待整批删除', failed: '处理失败' };
+  const causes = { batch_aborted: '因本批其他文件失败而停止', worker_interrupted: '任务中断，重试次数已用完', invalid_document: '文件内容无法解析', parse_failed: '解析失败', empty_document: '未提取到有效内容',
     embedding_failed: '向量化失败', indexing_unavailable: '索引服务暂时不可用',
     preprocessing_failed: '预处理失败', preprocessing_timeout: '预处理超时',
     document_too_large: '文档展开后超过处理限制', embedded_binary_in_evidence: '解析结果包含无法索引的内容', unsupported_format: '文件格式不支持', no_text: '没有可用正文' };
@@ -39,6 +39,10 @@
     $('kb-upload-progress').hidden = true;
     for (const id of ['kb-notice','kb-progress-label','kb-batch-quota','kb-formats','kb-capacity','kb-server-status','kb-home-status']) $(id).textContent = '';
     $('kb-server-documents').replaceChildren();
+    $('kb-update').hidden = true;
+    $('kb-update-list').replaceChildren();
+    $('kb-update-actions').replaceChildren();
+    $('kb-update-title').textContent = '';
     $('kb-batch-draft').replaceChildren();
     $('kb-meter').value = 0;
     for (const control of switches()) { control.checked = false; control.disabled = true; }
@@ -53,7 +57,10 @@
   function render() {
     const disabled = busy || offline || !signedIn || !state;
     const frozen = interview || state?.interview_active;
-    const locked = disabled || frozen || Boolean(state?.draft.submission);
+    const batch = state?.current_batch;
+    const failed = batch?.status === 'failed';
+    const building = Boolean(batch && !failed);
+    const locked = disabled || frozen || building || Boolean(state?.draft.submission);
     for (const control of switches()) {
       control.checked = Boolean(state?.enabled);
       control.disabled = disabled || (!state?.ready && !state?.enabled);
@@ -62,11 +69,10 @@
     $('kb-server-upload').disabled = locked;
     if (!state) return;
     const { documents, draft, limits, used_bytes: used, remaining_today: remaining } = state;
-    const failed = documents.some(doc => doc.stage === 'failed');
     const status = state.ready ? (state.enabled ? '已开启，下一题将参考已发布资料' : '资料已就绪，可手动开启') :
-      failed ? '有未解决的失败变更，请重试或撤销' : state.blocked_reason === 'no_published_documents' ?
-        '当前没有可用的已发布索引' : documents.length ? '正在建库，全部完成后可手动开启' : '请先添加文件并确认提交';
-    $('kb-server-status').textContent = status + (frozen ? '。面试期间可查看、下载和切换，草稿已冻结。' : '');
+      building ? '整批更新中，暂时不能开启知识库' :
+      state.blocked_reason === 'no_published_documents' ? '当前没有可用的已发布索引' : '请先添加文件并确认提交';
+    $('kb-server-status').textContent = status + (frozen ? '。面试期间可查看文档状态和切换知识库，草稿已冻结。' : '');
     $('kb-home-enabled').title = status;
     $('kb-home-status').textContent = status;
     $('kb-home-status').hidden = Boolean(state.ready);
@@ -78,31 +84,42 @@
     $('kb-batch-quota').textContent = '今日还可提交 ' + remaining + ' / ' + limits.daily_batches + ' 次（北京时间）';
     const list = $('kb-server-documents');
     list.replaceChildren();
-    if (!documents.length) list.append(element('li', 'field-note', '还没有已提交的文档。'));
+    if (!documents.length) list.append(element('li', 'field-note', '暂无已发布文档。'));
     for (const doc of documents) {
       const row = element('li');
       const inDraft = draft.items.some(i => i.document_id === doc.document_id);
-      const isFailed = doc.stage === 'failed';
-      const retryCount = doc.retry_count ?? 0;
-      let description = size(doc.size_bytes) + ' · ' + (stages[doc.stage] || doc.stage);
-      if (doc.active_revision_id && doc.active_revision_id !== doc.latest_revision_id) description += ' · 保留已发布版本 ' + (doc.active_filename || doc.filename);
-      if (isFailed) {
-        description += ' · ' + (doc.error_message || causes[doc.error_code] || doc.error_code || '服务未提供失败详情') +
-          ' · 已重试 ' + retryCount + '/' + limits.max_retries + ' 次';
-      }
-      row.append(info(doc.filename, description, isFailed));
-      if (doc.active_revision_id) row.append(action('下载原件', disabled, async () => {
-        if (await api.downloadOriginal(doc.document_id)) return '原件已保存';
-      }));
-      if (isFailed) {
-        const handle = actionName => api.resolveKnowledgeFailure(actionName, doc.document_id, doc.latest_revision_id);
-        row.append(action('重试', locked || retryCount >= limits.max_retries, () => handle('retry')),
-          action('撤销失败变更', locked, () => handle('cancel')));
-      } else if (doc.stage === 'ready') {
-        row.append(action('替换', locked || inDraft, () => add(doc.document_id)),
-          action('删除', locked || inDraft, () => api.stageKnowledgeDeletion(doc.document_id, doc.filename)));
-      }
+      row.append(info(doc.filename, size(doc.size_bytes) + ' · 已发布'),
+        action('替换', locked || inDraft, () => add(doc.document_id)),
+        action('删除', locked || inDraft, () => api.stageKnowledgeDeletion(doc.document_id, doc.filename)));
       list.append(row);
+    }
+    const updates = $('kb-update-list');
+    const actions = $('kb-update-actions');
+    updates.replaceChildren();
+    actions.replaceChildren();
+    $('kb-update').hidden = !batch;
+    $('kb-update-title').textContent = !batch ? '' : failed ? '更新失败，正式文档未变' : '正在更新';
+    if (batch) {
+      for (const item of batch.operations) {
+        const row = element('li');
+        const kind = { add: '新增', replace: '替换', delete: '删除' }[item.op];
+        let stage = stages[item.stage] || item.stage;
+        if (failed && item.stage === 'prepared') stage = '已准备，未发布';
+        if (failed && item.op === 'delete') stage = '未删除';
+        if (item.error_code) stage += ' · ' + (causes[item.error_code] || item.error_code);
+        row.append(info(kind + ' · ' + item.filename, stage, item.stage === 'failed'));
+        updates.append(row);
+      }
+      if (failed) {
+        const handle = async name => {
+          await api.resolveKnowledgeFailure(name, batch.batch_id, batch.retry_count);
+          return name === 'retry' ? '已整批重试。请在更新结束后手动开启。' : '已放弃本次更新，正式文档未变。';
+        };
+        actions.append(element('p', 'field-note', '已重试 ' + batch.retry_count + ' / ' + limits.max_retries +
+          ' 次。重试不扣提交次数。提交新修改会放弃本次失败任务。'),
+          action('整批重试', locked || batch.retry_count >= limits.max_retries, () => handle('retry')),
+          action('放弃本次更新', locked, () => handle('cancel')));
+      }
     }
     const pending = $('kb-batch-draft');
     pending.replaceChildren();
@@ -113,7 +130,7 @@
       pending.append(row);
     }
     const submit = $('kb-batch-submit');
-    submit.disabled = disabled || !draft.items.length || (!draft.submission && (frozen || !remaining));
+    submit.disabled = disabled || !draft.items.length || (!draft.submission && (frozen || building || !remaining));
     submit.textContent = draft.submission ? '确认提交结果' : '确认提交修改（' + draft.items.length + ' 项）';
     if (!remaining && !draft.submission) submit.textContent = '今日提交次数已用完';
   }
@@ -123,9 +140,12 @@
     try {
       const view = await api.listServerKnowledge();
       if (request !== sequence) return;
+      if (state?.current_batch && state.current_batch.status !== 'failed' && !view.current_batch) {
+        $('kb-notice').textContent = view.ready ? '整批更新已生效，请手动开启知识库。' : '更新已结束，请查看正式文档。';
+      }
       state = view;
       render();
-      if (view.documents.some(d => !['ready', 'failed'].includes(d.stage))) {
+      if (view.current_batch && view.current_batch.status !== 'failed') {
         timer = setTimeout(refreshServerDocuments, 2500);
       }
     } catch (error) {
@@ -143,9 +163,11 @@
     sequence++;
     clearTimeout(timer);
     $('kb-notice').textContent = '';
-    render();
     let message;
-    try { message = await work(); }
+    try {
+      render();
+      message = await work();
+    }
     catch (error) { message = error.message; }
     finally {
       if (owner === generation) {
