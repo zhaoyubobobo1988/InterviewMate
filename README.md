@@ -1,6 +1,6 @@
 # InterviewMate · 面试助理
 
-Windows 面试练习工作台。采集麦克风或系统声音，通过 InterviewMate 服务生成转写和流式回答。
+面试练习工作台。采集麦克风或系统声音，通过 InterviewMate 服务生成转写和流式回答。
 
 ## 功能
 
@@ -24,9 +24,21 @@ npm.cmd start
 
 前两条命令完成依赖和 Electron 运行环境安装后，也可以双击 `启动InterviewMate.cmd` 启动。
 
-## Windows 安装包
+## 安装包
 
-运行 `npm.cmd run dist:win` 可在 `dist/` 生成 Windows x64 安装包。安装版将账号偏好和面试记录写入用户数据目录，供后续版本继续使用。校内接入和签名更新配置见 [客户端与服务端通信说明](docs/client-server-communication.md#windows-发布配置)。
+先在项目根目录运行 `npm ci`。构建产物都写到 `dist/`。
+
+| 平台 | 构建命令 | 安装方式 |
+| --- | --- | --- |
+| Windows x64 | `npm.cmd run runtime:install` 后运行 `npm.cmd run dist:win` | 双击运行 `.exe` |
+| macOS（Apple 芯片和 Intel） | 在 Mac 上运行 `npm run dist:mac` | 打开对应架构的 `.dmg`，把 InterviewMate 拖到「应用程序」 |
+| Linux x64 | `npm run dist:linux` | Debian 和 Ubuntu 可用 `sudo apt install ./interviewmate_1.0.0_amd64.deb`，也可直接运行 `.AppImage` |
+
+没有 Apple 开发者签名证书时，可用 `npm run dist:mac -- --config.mac.identity=- --config.mac.hardenedRuntime=false` 生成临时签名的本地测试包。面向其他 Mac 分发时，应使用 Developer ID 签名并完成公证。
+
+Linux 下可用 `chmod +x InterviewMate-1.0.0-linux-x86_64.AppImage` 添加执行权限。若系统声音采集未通过「音源检查」，可把采集音源切换到「麦克风」。
+
+安装版将账号偏好和面试记录写入用户数据目录，供后续版本继续使用。Windows 的签名更新配置见 [客户端与服务端通信说明](docs/client-server-communication.md#windows-发布配置)。
 
 ## 校内接入
 

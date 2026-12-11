@@ -4,12 +4,15 @@
   "version": "1.0.0",
   "private": true,
   "description": "校园语音面试与个人资料工作台",
+  "homepage": "https://github.com/zhaoyubobobo1988/InterviewMate",
   "main": "src/main.cjs",
   "scripts": {
     "start": "electron .",
     "runtime:install": "install-electron",
     "demo:https": "node scripts/local-https.cjs",
-    "dist:win": "electron-builder --win nsis --x64 --publish never",
+    "dist:win": "electron-builder --win nsis --x64 --publish never --config.electronDist=node_modules/electron/dist",
+    "dist:mac": "electron-builder --mac dmg --arm64 --x64 --publish never",
+    "dist:linux": "electron-builder --linux deb AppImage --x64 --publish never",
     "check": "node scripts/check.cjs",
     "test": "node --test tests/*.test.cjs"
   },
@@ -23,11 +26,30 @@
   },
   "build": {
     "appId": "com.interviewmate.desktop",
-    "electronDist": "node_modules/electron/dist",
     "files": ["src/**/*", "package.json"],
     "extraResources": ["campus-connection.json"],
     "artifactName": "${productName}-${version}-${arch}-setup.${ext}",
     "win": { "icon": "src/assets/interviewmate.ico" },
+    "mac": {
+      "icon": "build/icon.png",
+      "category": "public.app-category.productivity",
+      "artifactName": "${productName}-${version}-mac-${arch}.${ext}",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "InterviewMate 使用麦克风采集面试语音并生成转写。",
+        "NSAudioCaptureUsageDescription": "InterviewMate 采集你选择的电脑声音并生成转写。"
+      }
+    },
+    "linux": {
+      "icon": "build/icon.png",
+      "category": "Utility",
+      "artifactName": "${productName}-${version}-linux-${arch}.${ext}"
+    },
+    "deb": {
+      "artifactName": "${name}_${version}_${arch}.${ext}",
+      "maintainer": "InterviewMate",
+      "compression": "gz"
+    },
+    "appImage": { "executableArgs": [] },
     "nsis": { "perMachine": false, "deleteAppDataOnUninstall": false }
   },
   "engines": {
