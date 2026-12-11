@@ -30,7 +30,7 @@ npm.cmd start
 
 ## 校内接入
 
-校内版从随包的 `campus-connection.json` 获取 HTTPS 地址和 CA 公共证书。学生接通校内网络或 VPN 后即可用校内账号登录，在工作台点「开始面试」。正式接入和本机演示方式见 [客户端与服务端通信说明](docs/client-server-communication.md)。
+安装后用 InterviewMate 账号登录，在工作台点「开始面试」。客户端默认通过 `https://localhost/v1` 访问正式服务，并校验域名证书。正式接入和本机演示方式见 [客户端与服务端通信说明](docs/client-server-communication.md)。
 
 在「回答风格与热词」中可一起保存回答规则和个人识别热词。「设置」提供音源检查、使用说明和诊断。
 

@@ -210,7 +210,7 @@ class BusinessSession {
   }
 
   requireOnlineAccess() {
-    if (this.balanceRefreshFailed) throw new Error('暂时无法验证在线授权，请检查校内网络或 VPN');
+    if (this.balanceRefreshFailed) throw new Error('暂时无法验证在线授权，请检查网络连接');
   }
 
   provider(service, requireInterview = false) {

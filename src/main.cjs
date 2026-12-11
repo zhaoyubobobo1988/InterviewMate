@@ -473,6 +473,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     title: demoMode ? 'InterviewMate · 本机 HTTPS 演示' : 'InterviewMate · 面试助理',
     backgroundColor: '#faf9f5', show: false,
     ...(platform() === 'win32' && {
+      icon: path.join(__dirname, 'assets', 'interviewmate.ico'),
       titleBarStyle: 'hidden',
       titleBarOverlay: { color: '#00000000', symbolColor: '#4e4235', height: 28 },
     }),

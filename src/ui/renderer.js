@@ -336,7 +336,7 @@ async function restoreCampusAccess() {
   if (business.username) return enterCampusWorkspace();
   if (!error || ['invalid_session', 'saved_session_unreadable'].includes(error.code)) openCampusAccess(error);
   else {
-    $('campus-restore-status').textContent = '暂时无法验证登录状态。请检查校内网络或 VPN 后重试。';
+    $('campus-restore-status').textContent = '暂时无法验证登录状态。请检查网络连接后重试。';
     $('campus-restore-retry').hidden = false;
   }
 }

@@ -11,20 +11,22 @@ async function loadCampusConnection(file) {
 }
 
 function createCampusConnection(profile) {
-  if (typeof profile?.baseUrl !== 'string' || typeof profile.caCertificate !== 'string') {
-    throw new Error('校内连接预设需要服务地址和 CA 证书');
-  }
+  if (typeof profile?.baseUrl !== 'string') throw new Error('连接预设缺少 HTTPS 服务地址');
   const endpoint = new URL(profile.baseUrl);
   if (endpoint.protocol !== 'https:' || endpoint.pathname !== '/v1' ||
       endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
     throw new Error('校内连接预设需要以 /v1 结尾的 HTTPS 服务地址');
   }
-  const ca = new X509Certificate(profile.caCertificate);
-  if (!ca.ca) throw new Error('校内连接预设需要 CA 证书');
+  let ca;
+  if (profile.caCertificate !== undefined) {
+    const certificate = new X509Certificate(profile.caCertificate);
+    if (!certificate.ca) throw new Error('连接预设需要有效的 CA 证书');
+    ca = certificate.toString();
+  }
 
-  const dispatcher = new Pool(endpoint.origin, { connect: { ca: ca.toString() } });
+  const dispatcher = new Pool(endpoint.origin, ca ? { connect: { ca } } : {});
   return {
-    baseUrl: endpoint.href, ca: ca.toString(),
+    baseUrl: endpoint.href, ca,
     supportContact: typeof profile.supportContact === 'string' ? profile.supportContact.trim().slice(0, 200) : '',
     updates: profile.updates,
     async fetch(url, options) {
@@ -37,7 +39,7 @@ function createCampusConnection(profile) {
           throw new Error('校内服务证书校验失败，请检查客户端版本', { cause: error });
         }
         if (['ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT'].includes(code)) {
-          throw new Error('无法连接校内服务，请检查研发中心 VPN 后重试', { cause: error });
+          throw new Error('无法连接面试服务，请检查网络连接后重试', { cause: error });
         }
         throw error;
       }

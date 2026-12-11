@@ -1,7 +1,7 @@
 {
   "name": "interviewmate",
   "productName": "InterviewMate",
-  "version": "0.1.4",
+  "version": "1.0.0",
   "private": true,
   "description": "校园语音面试与个人资料工作台",
   "main": "src/main.cjs",
@@ -27,7 +27,7 @@
     "files": ["src/**/*", "package.json"],
     "extraResources": ["campus-connection.json"],
     "artifactName": "${productName}-${version}-${arch}-setup.${ext}",
-    "win": { "signAndEditExecutable": false },
+    "win": { "icon": "src/assets/interviewmate.ico" },
     "nsis": { "perMachine": false, "deleteAppDataOnUninstall": false }
   },
   "engines": {

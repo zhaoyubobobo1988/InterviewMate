@@ -2,7 +2,7 @@
 
 ## 连接服务
 
-接入 服务端 时，先连接内网或 VPN。进入“接口与设置”，保留预填的服务根地址 `http://127.0.0.1:18085/v1` 和转写模型 `Qwen/Qwen3-ASR-1.7B`，填写个人访问密钥并保存。已保存的密钥显示为黑点。留空保存且服务地址相同会沿用密钥，更换地址时需要填写对应密钥。
+安装 Windows x64 客户端后用 InterviewMate 账号登录。安装包已配置正式 HTTPS 域名，升级自内网地址的用户首次启动时需要重新登录。
 
 语音识别和 AI 回答使用同一个服务地址和访问密钥。服务端管理回答模型及 DeepSeek 密钥。[InterviewMate-Server](https://github.com/zhaoyubobobo1988/InterviewMate-Server)
 
