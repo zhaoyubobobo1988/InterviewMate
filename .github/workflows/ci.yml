@@ -141,6 +141,9 @@ jobs:
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == "Linux" ]]; then
+            # Ubuntu restricts unprivileged user namespaces. Keep Electron's sandbox enabled.
+            sudo chown root:root node_modules/electron/dist/chrome-sandbox
+            sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
             xvfb-run -a -s "-screen 0 1600x1000x24" npm run demo:https -- --check
           else
             npm run demo:https -- --check
