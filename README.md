@@ -25,7 +25,7 @@ npm run demo:https
 2. 将 [campus-connection.example.json](campus-connection.example.json) 复制为同目录的 `campus-connection.json`，将 `baseUrl` 换成自己的地址，例如 `https://interview.example.org/v1`。路径须为 `/v1`，不要在地址中填写凭据。
 3. 运行 `npm start`，登录后在设置里检查音源。新账号需要管理员分配可用时长。
 
-本地连接文件已加入 Git 忽略列表。打包会将它复制到安装包资源目录，请只填写可随客户端分发的配置。请勿写入客户端私钥、后台密码或模型密钥。
+本地连接文件仅供开发使用，已加入 Git 忽略列表。三个平台的发布包都从示例文件生成资源目录下的 `campus-connection.json`，默认连接 `https://localhost/v1`。如需连接自建服务，请按上面的步骤从源码运行。请勿写入客户端私钥、后台密码或模型密钥。
 
 ## 测试和打包
 
@@ -34,7 +34,7 @@ npm run check
 npm test
 ```
 
-在对应系统上构建。先按上文准备本地连接文件，产物输出到 `dist/`。
+在对应系统上构建，无需准备本地连接文件。产物输出到 `dist/`。
 
 | 目标 | 命令 | 产物 |
 | --- | --- | --- |
