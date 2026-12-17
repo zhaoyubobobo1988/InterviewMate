@@ -21,10 +21,10 @@ npm run demo:https
 
 ## 接入自建服务
 
-以下说明适用于当前源码和由它构建的客户端。已发布的 v1.0.2 安装包仍使用原来的本机示例配置。要使用外部文件，请先从当前源码运行。
+从 **v1.0.3** 起，三个系统的安装包都从用户目录读取外部连接文件。安装包不内置服务地址。升级自 v1.0.2 时，请按以下步骤配置，旧版的本机示例和旧设置不会自动生效。
 
-1. 在服务端配置账号、面试接口和可信的 HTTPS 入口。新账号需要管理员分配可用时长。
-2. 从源码运行时，在仓库根目录把 [campus-connection.example.json](campus-connection.example.json) 复制为 `campus-connection.json`。也可以直接运行 `npm start`。缺少文件时，客户端会生成空白模板，提示文件路径后退出。
+1. 在服务端配置账号、面试接口和受信任的 HTTPS 入口。新账号需要管理员分配可用时长。
+2. 安装后启动一次。缺少配置时，客户端会创建空白的 `campus-connection.json`，显示文件位置并退出。已有文件不会被覆盖。从源码运行时也可以复制 [campus-connection.example.json](campus-connection.example.json) 到仓库根目录并改名。
 3. 用文本编辑器设置 `baseUrl`，保存为 UTF-8 JSON，然后重新启动。下面的域名仅作示例，请替换为自己部署的入口。路径必须为 `/v1`，不要附带用户名、密码、查询参数或片段。
 
 ```json
@@ -38,7 +38,9 @@ npm run demo:https
 | 源码启动 | 仓库根目录下的 `campus-connection.json` |
 | Windows 构建版 | `%APPDATA%\InterviewMate\campus-connection.json` |
 | macOS 构建版 | `~/Library/Application Support/InterviewMate/campus-connection.json` |
-| Linux 构建版 | `$XDG_CONFIG_HOME/InterviewMate/campus-connection.json`，默认在 `~/.config/InterviewMate/` |
+| Linux 构建版 | `$XDG_CONFIG_HOME/InterviewMate/campus-connection.json`，默认路径为 `~/.config/InterviewMate/campus-connection.json` |
+
+Windows 可在文件资源管理器地址栏粘贴上表路径，macOS 可在 Finder 中按 `⌘⇧G` 前往文件夹。文件名必须以 `.json` 结尾。若提示连接文件无效，请检查 JSON 双引号、HTTPS 和路径，`/v1` 后不能再加斜杠。
 
 只把客户端可访问的 HTTPS 入口写入此文件。数据库、MinIO、Redis、模型提供方的地址和凭据全部留在服务端。请勿分发本地文件或向其中写入私钥。
 
