@@ -5,10 +5,9 @@ const { app } = require('electron');
 async function runInterview() {
   const api = window.workbench;
   const locked = await api.getConfig().then(() => false, error => error.message.includes('请先登录'));
-  const baseUrl = await api.getCampusConnection();
   const demoLabeled = document.title.includes('本机 HTTPS 演示');
   const managedConnection = !document.querySelector('#campus-connection, #asr-url, #asr-model, #asr-key, #silence, #threshold')
-    && !['saveCampusConnection', 'saveConfig', 'resetConfig'].some(name => name in api);
+    && !['getCampusConnection', 'saveCampusConnection', 'saveConfig', 'resetConfig'].some(name => name in api);
   const login = await api.loginAccount({ username: '演示', password: 'demo-pass' });
   if (login.error) throw new Error(login.error.message);
   await restoreCampusAccess();
@@ -46,7 +45,9 @@ async function runInterview() {
   const workspaceReady = startButtons.length === 1 && startButtons[0] === startButton
     && startButton.getClientRects().length > 0 && !startButton.disabled;
   const hasHome = Boolean(document.querySelector('#home, [data-view="home"]'));
-  const hasOldKey = (await api.getConfig()).config.asr.hasKey;
+  const { asr } = (await api.getConfig()).config;
+  if ('baseUrl' in asr || 'apiKey' in asr) throw new Error('工作台不应收到服务地址或密钥');
+  const hasOldKey = asr.hasKey;
   const ready = await api.getServiceStatus();
   window.AudioCapture = class extends window.AudioCapture { async start() {} };
   await startButton.onclick();
@@ -112,7 +113,7 @@ async function runInterview() {
   const historyCollapsed = !session.closest('[hidden]') && questions.hidden && detail.hidden;
   await session.onclick();
   const historyReopened = !questions.hidden && !detail.hidden;
-  return { locked, baseUrl, demoLabeled, managedConnection, savedPreferences, login, sidebarReady, sidebarOverview,
+  return { locked, demoLabeled, managedConnection, savedPreferences, login, sidebarReady, sidebarOverview,
     sidebarLedger, workspaceReady, hasHome, hasOldKey, ready, captureStarted, started, sidebarLogoutDisabled,
     transcription, deltas, selectedExistingAnswer, fullRecognitionList, result, captureReset,
     settledOverview, ledger, history, wavSize: wav.byteLength, historyExpanded, historyCollapsed, historyReopened };
@@ -124,8 +125,6 @@ app.once('browser-window-created', (_event, window) => {
     try {
       const result = await window.webContents.executeJavaScript('(' + runInterview.toString() + ')()');
       assert.equal(result.locked, true);
-      assert.match(result.baseUrl, /^https:\/\/127\.0\.0\.1:\d+\/v1$/);
-      assert.notEqual(result.baseUrl, 'https://127.0.0.1:1/v1');
       assert.equal(result.demoLabeled, true);
       assert.equal(result.managedConnection, true);
       assert.equal(result.savedPreferences, true);

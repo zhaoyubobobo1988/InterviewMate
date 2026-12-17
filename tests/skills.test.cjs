@@ -95,7 +95,11 @@ test('实际主进程 Skill IPC 只改风格，四种内置与自定义规则真
     dialog: { showErrorBox(_title, message) { throw new Error(message); } },
   };
   vm.runInNewContext(await fs.readFile(path.join(__dirname, '../src/main.cjs'), 'utf8'), {
-    require: name => name === 'electron' ? electron : name.startsWith('./') ? require(`../src/${name.slice(2)}`) : require(name),
+    require(name) {
+      if (name === 'electron') return electron;
+      if (name === './campus-connection.cjs') return { loadCampusConnection: async () => ({ baseUrl: initial.asr.baseUrl, fetch }) };
+      return name.startsWith('./') ? require('../src/' + name.slice(2)) : require(name);
+    },
     __dirname: path.join(root, 'src'), URL, Response, fetch, AbortController, structuredClone, console: { log() {}, error() {} },
   });
   await ready;

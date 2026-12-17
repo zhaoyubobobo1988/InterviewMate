@@ -75,6 +75,7 @@ test('旧服务端配置保存为单一连接，并保留同一地址的个人�
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const file = path.join(root, 'config.json');
   const legacy = structuredClone(core.DEFAULT_CONFIG);
+  legacy.asr.baseUrl = 'https://example.org/v1';
   legacy.asr.hotwords = 'MySQL';
   legacy.ai = { mode: 'server', baseUrl: `${legacy.asr.baseUrl}/`, apiKey: 'old-answer-service-key', model: 'ignored' };
   await core.saveConfig(file, legacy);
@@ -147,6 +148,11 @@ test('主进程分别提交转写和回答，按题停止一条回答', { timeou
   const streamsOpened = new Promise(resolve => { notifyStreams = resolve; });
   const provider = await server(t, async (req, res) => {
     const requestBody = await body(req);
+    if (req.url === '/v1/account/register') {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ detail: { messages: ['unavailable ' + provider.baseUrl] } }));
+      return;
+    }
     const fixture = {
       '/v1/account/login': { token: 'ims_answers_test' },
       '/v1/account/me': { user_id: '00000000-0000-4000-8000-000000000002', created_at: '2026-01-01T00:00:00Z' },
@@ -185,7 +191,7 @@ test('主进程分别提交转写和回答，按题停止一条回答', { timeou
     active.set(data.question_id, res);
     if (active.size === 2) notifyStreams();
   });
-  const config = { ...core.DEFAULT_CONFIG, asr: provider };
+  const config = { ...core.DEFAULT_CONFIG, asr: { ...provider, baseUrl: 'https://old.invalid/v1' } };
   await core.saveConfig(path.join(root, 'local-data/config.local.json'), config);
   const handlers = new Map(), events = []; let ready, window, cancelled, completed, reloads = 0;
   const stopped = new Promise(resolve => { cancelled = resolve; });
@@ -217,7 +223,11 @@ test('主进程分别提交转写和回答，按题停止一条回答', { timeou
     },
   };
   vm.runInNewContext(await fs.readFile(path.join(__dirname, '../src/main.cjs'), 'utf8'), {
-    require: name => name === 'electron' ? electron : name.startsWith('./') ? require(`../src/${name.slice(2)}`) : require(name),
+    require(name) {
+      if (name === 'electron') return electron;
+      if (name === './campus-connection.cjs') return { loadCampusConnection: async () => ({ baseUrl: provider.baseUrl, fetch }) };
+      return name.startsWith('./') ? require('../src/' + name.slice(2)) : require(name);
+    },
     __dirname: path.join(root, 'src'), URL, Response, fetch, AbortController, ArrayBuffer, Buffer, structuredClone, console: { log() {}, error() {} },
   });
   await ready;
@@ -225,6 +235,8 @@ test('主进程分别提交转写和回答，按题停止一条回答', { timeou
   assert.equal(handlers.has('knowledge:get'), false);
   await assert.rejects(handlers.get('server-knowledge:list')(event), /请先登录校内账号/);
   await assert.rejects(handlers.get('audio:transcribe')(event, { pcm: new ArrayBuffer(3200) }), /请先登录校内账号/);
+  const failed = await handlers.get('business:register')(event, { username: 'student', password: 'secret', confirmPassword: 'secret' });
+  assert.equal(failed.error.message, '服务请求失败，请检查网络或联系管理员');
   const login = await handlers.get('business:login')(event, { username: 'student', password: 'test-password' });
   assert.equal(login.business.username, 'student');
   await handlers.get('business:start')(event);
@@ -250,13 +262,16 @@ test('主进程分别提交转写和回答，按题停止一条回答', { timeou
   assert.equal(diagnostic.status, 'ok');
   assert.equal(diagnostic.answerRequestId, 'answer-two');
   assert(diagnostic.totalMs >= diagnostic.queuedMs);
-  assert.equal((await handlers.get('config:get')(event)).config.asr.hasKey, true);
+  const visible = await handlers.get('config:get')(event);
+  assert.equal(visible.config.asr.hasKey, false);
+  assert.equal('baseUrl' in visible.config.asr, false);
+  assert.equal(JSON.stringify(visible).includes(provider.baseUrl), false);
   await handlers.get('business:end')(event);
   const history = await handlers.get('records:get')(event, 'answer-interview');
   assert.deepEqual(history.questions.map(({ id, status }) => [id, status]), [['one', 'cancelled'], ['two', 'done']]);
   await handlers.get('business:logout')(event);
   assert.equal(reloads, 1);
-  assert.equal(await handlers.get('connection:get')(event), provider.baseUrl);
+  assert.equal(handlers.has('connection:get'), false);
   assert.equal(handlers.has('connection:save'), false);
   assert.equal(handlers.has('config:save'), false);
   await assert.rejects(handlers.get('answer:start')(event, { question: '问题' }), /请先登录校内账号/);

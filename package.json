@@ -27,7 +27,6 @@
   "build": {
     "appId": "com.interviewmate.desktop",
     "files": ["src/**/*", "package.json"],
-    "extraResources": [{ "from": "campus-connection.example.json", "to": "campus-connection.json" }],
     "artifactName": "${productName}-${version}-${arch}-setup.${ext}",
     "win": { "icon": "src/assets/interviewmate.ico" },
     "mac": {

@@ -5,7 +5,7 @@ const fs = require('node:fs/promises');
 const { pathToFileURL } = require('node:url');
 const { performance } = require('node:perf_hooks');
 const { platform, release } = require('node:os');
-const { MAX_AUDIO_BYTES, DEFAULT_CONFIG, ANSWER_SKILLS, resolveSystemPrompt, validateConfig, loadConfig, saveConfig, hasServiceConfig, publicConfig, headers, transcribeResult, pcmToWav } = require('./core.cjs');
+const { MAX_AUDIO_BYTES, DEFAULT_CONFIG, ANSWER_SKILLS, resolveSystemPrompt, validateConfig, loadConfig, hasServiceConfig, publicConfig, headers, transcribeResult, pcmToWav } = require('./core.cjs');
 const { ServerAnswers } = require('./server-answers.cjs');
 const { BusinessSession } = require('./business-session.cjs');
 const { createCampusConnection, loadCampusConnection } = require('./campus-connection.cjs');
@@ -48,6 +48,15 @@ let update = { message: '更新通道未配置' }, installingUpdate = false;
 const asrControllers = new Set();
 const answerControllers = new Map();
 
+function serviceErrorMessage(error) {
+  const message = error.message;
+  const host = new URL(config.asr.baseUrl).hostname;
+  if (error.address || error.hostname || /:\/\//.test(message) || message.toLowerCase().includes(host)) {
+    return '服务请求失败，请检查网络或联系管理员';
+  }
+  return message;
+}
+
 async function accountResult(action) {
   let failure;
   try { await action(); }
@@ -85,7 +94,7 @@ async function accountResult(action) {
       }
     }
   } catch (error) { failure ||= new Error('读取本地账号设置失败，请检查数据目录', { cause: error }); }
-  return { business: business.state(), ...(failure && { error: { code: failure.code, message: failure.message } }) };
+  return { business: business.state(), ...(failure && { error: { code: failure.code, message: serviceErrorMessage(failure) } }) };
 }
 
 async function savePersonalSettings(next, windowPrivacy = window.isContentProtected()) {
@@ -109,7 +118,7 @@ async function refreshUpdate(campus) {
     update = await checkUpdate(channel, {
       version: app.getVersion(), arch: process.arch, windowsBuild: Number(release().split('.')[2]),
     }, fetchService);
-  } catch (error) { update = { message: '更新检查失败 · ' + error.message }; }
+  } catch (error) { update = { message: '更新检查失败 · ' + serviceErrorMessage(error) }; }
   if (window && !window.isDestroyed()) window.webContents.send('update:status', updateStatus());
 }
 
@@ -169,6 +178,8 @@ function handle(name, action, { beforeLogin = false } = {}) {
       return result;
     } catch (error) {
       logRequest(name, 'failed');
+      const message = serviceErrorMessage(error);
+      if (message !== error.message) throw new Error(message);
       throw error;
     }
   });
@@ -201,18 +212,24 @@ if (primaryInstance) app.whenReady().then(async () => {
       demo.close().catch(error => console.error(error.message)).finally(() => app.quit());
     });
     campus = createCampusConnection(demo.profile);
-    console.log('本机 HTTPS 演示地址 ' + campus.baseUrl);
   } else {
-    const profileDirectory = app.isPackaged ? process.resourcesPath : root;
-    campus = await loadCampusConnection(path.join(profileDirectory, 'campus-connection.json'));
+    const directory = app.isPackaged ? path.join(app.getPath('appData'), 'InterviewMate') : root;
+    if (app.isPackaged) await fs.mkdir(directory, { recursive: true });
+    const file = path.join(directory, 'campus-connection.json');
+    campus = await loadCampusConnection(file);
+    if (!campus) {
+      await dialog.showMessageBox({
+        type: 'info', title: 'InterviewMate', message: '请先配置面试服务',
+        detail: '请用文本编辑器打开以下文件，将 baseUrl 设为自己的 HTTPS 服务地址（路径为 /v1），保存后重新启动。\n\n' + file,
+      });
+      app.quit();
+      return;
+    }
   }
-  fetchService = campus?.fetch ?? fetch;
-  campusCa = campus?.ca;
-  config = await loadConfig(configFile, { saveMigration: true });
-  if (demoMode || (campus && config.asr.baseUrl !== campus.baseUrl)) {
-    config.asr = { ...config.asr, baseUrl: campus.baseUrl, apiKey: '' };
-    if (!demoMode) await saveConfig(configFile, config);
-  }
+  fetchService = campus.fetch;
+  campusCa = campus.ca;
+  config = await loadConfig(configFile);
+  config.asr = { ...config.asr, baseUrl: campus.baseUrl, apiKey: '' };
   sharedConfig = config;
   serverAnswers = new ServerAnswers(fetchService);
   business = new BusinessSession(path.join(dataDirectory, 'device-credential'), state => {
@@ -258,7 +275,6 @@ if (primaryInstance) app.whenReady().then(async () => {
       callback({ video: sources[0], audio: 'loopback' });
     } catch (error) { console.error('系统音频采集失败:', error.message); callback(null); }
   });
-  handle('connection:get', () => config.asr.baseUrl, { beforeLogin: true });
   handle('config:get', () => ({
     config: publicConfig(config), answerSkills: ANSWER_SKILLS, version: app.getVersion(), business: business.state(),
     windowPrivacy: window.isContentProtected(), supportContact: campus?.supportContact || '', update: updateStatus(),
@@ -455,7 +471,7 @@ if (primaryInstance) app.whenReady().then(async () => {
         rememberAnswer(type);
         if (type === 'cancelled') emit({ id, type, message: '已停止生成' });
         else publishEvent({
-          type, message: error.message, code: error.code ?? error.name,
+          type, message: serviceErrorMessage(error), code: error.code ?? error.name,
           transportCode: error.cause?.cause?.code ?? error.cause?.code,
         });
       })
@@ -507,6 +523,6 @@ if (primaryInstance) app.whenReady().then(async () => {
   });
   await window.loadURL('workbench://app/index.html' + (demoMode ? '?local-https-demo' : ''));
   void refreshUpdate(campus);
-  console.log(demoMode ? '本机 HTTPS 演示已就绪。' : '面试助理已启动；未配置接口时不会请求外部 AI 或 ASR 服务。');
+  console.log(demoMode ? '本机 HTTPS 演示已就绪。' : '面试助理已启动。');
 }).catch(error => { console.error(error.message); dialog.showErrorBox('面试助理启动失败', error.message); app.quit(); });
 app.on('window-all-closed', () => { void records.drain().then(() => app.quit()); });

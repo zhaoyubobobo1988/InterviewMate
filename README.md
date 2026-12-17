@@ -21,11 +21,28 @@ npm run demo:https
 
 ## 接入自建服务
 
-1. 在服务端启用账号与面试接口，配置支持 HTTPS 的入口。普通语音识别 API 密钥无法用于桌面账号登录。
-2. 将 [campus-connection.example.json](campus-connection.example.json) 复制为同目录的 `campus-connection.json`，将 `baseUrl` 换成自己的地址，例如 `https://interview.example.org/v1`。路径须为 `/v1`，不要在地址中填写凭据。
-3. 运行 `npm start`，登录后在设置里检查音源。新账号需要管理员分配可用时长。
+以下说明适用于当前源码和由它构建的客户端。已发布的 v1.0.2 安装包仍使用原来的本机示例配置。要使用外部文件，请先从当前源码运行。
 
-本地连接文件仅供开发使用，已加入 Git 忽略列表。三个平台的发布包都从示例文件生成资源目录下的 `campus-connection.json`，默认连接 `https://localhost/v1`。如需连接自建服务，请按上面的步骤从源码运行。请勿写入客户端私钥、后台密码或模型密钥。
+1. 在服务端配置账号、面试接口和可信的 HTTPS 入口。新账号需要管理员分配可用时长。
+2. 从源码运行时，在仓库根目录把 [campus-connection.example.json](campus-connection.example.json) 复制为 `campus-connection.json`。也可以直接运行 `npm start`。缺少文件时，客户端会生成空白模板，提示文件路径后退出。
+3. 用文本编辑器设置 `baseUrl`，保存为 UTF-8 JSON，然后重新启动。下面的域名仅作示例，请替换为自己部署的入口。路径必须为 `/v1`，不要附带用户名、密码、查询参数或片段。
+
+```json
+{
+  "baseUrl": "https://interview.example.org/v1"
+}
+```
+
+| 运行方式 | 外部文件位置 |
+| --- | --- |
+| 源码启动 | 仓库根目录下的 `campus-connection.json` |
+| Windows 构建版 | `%APPDATA%\InterviewMate\campus-connection.json` |
+| macOS 构建版 | `~/Library/Application Support/InterviewMate/campus-connection.json` |
+| Linux 构建版 | `$XDG_CONFIG_HOME/InterviewMate/campus-connection.json`，默认在 `~/.config/InterviewMate/` |
+
+只把客户端可访问的 HTTPS 入口写入此文件。数据库、MinIO、Redis、模型提供方的地址和凭据全部留在服务端。请勿分发本地文件或向其中写入私钥。
+
+默认打包不包含连接文件。正常启动时，主进程只读取外部文件，不使用旧配置里的地址或个人密钥。配置缺失或无效时不会登录。更换服务前请先退出账号，修改文件后重启。页面没有服务器地址输入框，也不能通过配置接口读取已保存的地址。本机演示使用临时服务，不改动此文件。
 
 ## 测试和打包
 

@@ -5,9 +5,19 @@ const { Pool } = require('undici');
 async function loadCampusConnection(file) {
   let source;
   try { source = await fs.readFile(file, 'utf8'); }
-  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    await fs.writeFile(file, JSON.stringify({ baseUrl: '' }, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+    return null;
+  }
 
-  return createCampusConnection(JSON.parse(source));
+  try {
+    const profile = JSON.parse(source.replace(/^\uFEFF/, ''));
+    if (profile?.baseUrl === '') return null;
+    return createCampusConnection(profile);
+  } catch (cause) {
+    throw new Error('连接文件无效，请检查 JSON、HTTPS 地址（路径为 /v1）及可选的 CA 证书。\n' + file, { cause });
+  }
 }
 
 function createCampusConnection(profile) {
