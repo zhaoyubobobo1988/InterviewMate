@@ -65,4 +65,8 @@ npm test
 
 使用前请取得录音和资料处理所需的同意。系统音源可能包含其他应用的声音。接入真实服务后，音频和提问会发送到所配置的服务，知识库资料也会上传。面试记录和导出的文件可能包含个人信息，请妥善保管。
 
-详见[使用说明](docs/usage.md)和[个人知识库规则](docs/campus-knowledge-prd.md)。Aubrey 字体的许可见 [SIL Open Font License](src/ui/fonts/Aubrey-OFL.txt)。
+详见[使用说明](docs/usage.md)和[个人知识库规则](docs/campus-knowledge-prd.md)。
+
+## 许可证
+
+本项目的原创代码采用 [MIT 许可证](LICENSE)。第三方依赖和资源保留各自的许可。Aubrey 字体的许可见 [SIL Open Font License](src/ui/fonts/Aubrey-OFL.txt)。

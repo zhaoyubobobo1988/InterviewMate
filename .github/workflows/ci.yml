@@ -96,7 +96,7 @@ jobs:
       - name: Use OpenSSL 3 for temporary test certificates
         if: runner.os == 'macOS'
         run: echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
-      - name: Download and verify the native DMG from the latest private release
+      - name: Download and verify the native DMG from the latest release
         if: runner.os == 'macOS' && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}

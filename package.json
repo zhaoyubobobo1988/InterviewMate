@@ -3,6 +3,7 @@
   "productName": "InterviewMate",
   "version": "1.0.3",
   "private": true,
+  "license": "MIT",
   "description": "校园语音面试与个人资料工作台",
   "homepage": "https://github.com/zhaoyubobobo1988/InterviewMate",
   "main": "src/main.cjs",
@@ -26,7 +27,7 @@
   },
   "build": {
     "appId": "com.interviewmate.desktop",
-    "files": ["src/**/*", "package.json"],
+    "files": ["src/**/*", "package.json", "LICENSE"],
     "artifactName": "${productName}-${version}-${arch}-setup.${ext}",
     "win": { "icon": "src/assets/interviewmate.ico" },
     "mac": {
