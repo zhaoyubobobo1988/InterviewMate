@@ -61,7 +61,7 @@ async function runInterview() {
   const privacy = document.getElementById('window-privacy');
   privacy.checked = true;
   await privacy.onchange();
-  if (!privacy.checked) throw new Error('窗口隐私未开启');
+  const privacyChecked = privacy.checked;
   const pcm = new Int16Array(16000).buffer;
   const deltas = [];
   let id, unsubscribe;
@@ -113,7 +113,7 @@ async function runInterview() {
   const historyCollapsed = !session.closest('[hidden]') && questions.hidden && detail.hidden;
   await session.onclick();
   const historyReopened = !questions.hidden && !detail.hidden;
-  return { locked, demoLabeled, managedConnection, savedPreferences, login, sidebarReady, sidebarOverview,
+  return { privacyChecked, locked, demoLabeled, managedConnection, savedPreferences, login, sidebarReady, sidebarOverview,
     sidebarLedger, workspaceReady, hasHome, hasOldKey, ready, captureStarted, started, sidebarLogoutDisabled,
     transcription, deltas, selectedExistingAnswer, fullRecognitionList, result, captureReset,
     settledOverview, ledger, history, wavSize: wav.byteLength, historyExpanded, historyCollapsed, historyReopened };
@@ -125,6 +125,9 @@ app.once('browser-window-created', (_event, window) => {
     try {
       const result = await window.webContents.executeJavaScript('(' + runInterview.toString() + ')()');
       assert.equal(result.locked, true);
+      // On Linux Electron reports that content protection is unavailable.
+      assert.equal(result.privacyChecked, window.isContentProtected());
+      if (process.platform !== 'linux') assert.equal(result.privacyChecked, true);
       assert.equal(result.demoLabeled, true);
       assert.equal(result.managedConnection, true);
       assert.equal(result.savedPreferences, true);

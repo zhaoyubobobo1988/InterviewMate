@@ -258,7 +258,7 @@ async function main() {
       child.once('error', reject);
       child.once('close', resolve);
     });
-    assert.equal(exit, 0, 'Windows 本机 HTTPS 联调退出异常');
+    assert.equal(exit, 0, '本机 HTTPS 联调退出异常');
   } finally {
     await removeDemoDirectory(demoRoot, directory);
   }
