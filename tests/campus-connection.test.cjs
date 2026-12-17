@@ -8,7 +8,7 @@ const { loadCampusConnection, createCampusConnection } = require('../src/campus-
 
 test('builds exclude connection files and expose no address getter', () => {
   const { build } = require('../package.json');
-  assert.deepEqual(build.files, ['src/**/*', 'package.json']);
+  assert.deepEqual(build.files, ['src/**/*', 'package.json', 'LICENSE']);
   assert.equal(build.extraResources, undefined);
   assert.deepEqual(require('../campus-connection.example.json'), { baseUrl: '' });
   let bridge;
