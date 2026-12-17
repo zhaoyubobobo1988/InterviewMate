@@ -2,7 +2,7 @@
 
 ## 连接服务
 
-用 `npm run demo:https` 体验本地模拟服务。真实登录需要在启动或打包前按[连接说明](../README.md#接入自建服务)填写本地配置。请向[服务端](https://github.com/zhaoyubobobo1988/InterviewMate-Server)的管理员获取 HTTPS 地址，模型密钥留在服务端。
+用 `npm run demo:https` 体验本地模拟服务。使用安装包时，首次启动会创建空白连接文件。按[连接说明](../README.md#接入自建服务)填写并重启即可登录，打包时无需提供连接文件。请向[服务端](https://github.com/zhaoyubobobo1988/InterviewMate-Server)的管理员获取 HTTPS 地址，模型密钥留在服务端。
 
 ## 窗口隐私
 
