@@ -19,7 +19,7 @@ const model = DEFAULT_CONFIG.asr.model;
 function issueDemoCertificate(directory) {
   const gitOpenSSL = 'C:/Program Files/Git/usr/bin/openssl.exe';
   const executable = process.platform === 'win32' && existsSync(gitOpenSSL) ? gitOpenSSL : 'openssl';
-  const openssl = (...args) => execFileSync(executable, args, { cwd: directory, stdio: 'pipe', timeout: 10000 });
+  const openssl = (...args) => execFileSync(executable, args, { cwd: directory, stdio: 'pipe', timeout: 30000 });
   openssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=InterviewMate Demo CA',
     '-keyout', 'ca.key', '-out', 'ca.pem', '-addext', 'basicConstraints=critical,CA:TRUE',
     '-addext', 'keyUsage=critical,keyCertSign,cRLSign');
