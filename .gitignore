@@ -14,3 +14,13 @@ __pycache__/
 .DS_Store
 Thumbs.db
 .codegraph/
+
+# Local connection profile, certificates and exported interview data
+/campus-connection.json
+*.key
+*.pem
+*.pfx
+*.p12
+*.sqlite*
+*.wav
+*.zip

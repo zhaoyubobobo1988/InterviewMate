@@ -5,7 +5,7 @@ const { ANSWER_SKILLS, resolveSystemPrompt } = require('./answer-skills.cjs');
 const SAMPLE_RATE = 16000;
 const MAX_AUDIO_BYTES = SAMPLE_RATE * 2 * 300;
 const DEFAULT_CONFIG = {
-  asr: { baseUrl: 'http://127.0.0.1:18085/v1', model: 'Qwen/Qwen3-ASR-1.7B', apiKey: '', hotwords: '' },
+  asr: { baseUrl: 'https://localhost/v1', model: 'Qwen/Qwen3-ASR-1.7B', apiKey: '', hotwords: '' },
   practice: {
     silenceMs: 500, threshold: 0.015, autoAsk: true, answerSkill: 'interview',
     systemPrompt: '请用自然中文直接回答，先给结论，再用短段落解释关键思路。',

@@ -19,7 +19,7 @@ test('配置缺省、持久化、密钥不返回界面，以及无效配置显�
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'config.json');
   const config = await core.loadConfig(file);
-  assert.equal(config.asr.baseUrl, 'http://127.0.0.1:18085/v1');
+  assert.equal(config.asr.baseUrl, 'https://localhost/v1');
   assert.equal(config.asr.model, 'Qwen/Qwen3-ASR-1.7B');
   assert.equal(core.publicConfig(config).asr.ready, false);
   config.asr = { baseUrl: 'http://127.0.0.1:1234/v1/', model: 'test-model', apiKey: 'test-secret' };

@@ -1,5 +1,5 @@
 {
-  "asr": { "baseUrl": "http://127.0.0.1:18085/v1", "model": "Qwen/Qwen3-ASR-1.7B", "apiKey": "", "hotwords": "" },
+  "asr": { "baseUrl": "https://localhost/v1", "model": "Qwen/Qwen3-ASR-1.7B", "apiKey": "", "hotwords": "" },
   "practice": {
     "silenceMs": 500,
     "threshold": 0.015,
