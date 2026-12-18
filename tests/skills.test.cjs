@@ -110,6 +110,7 @@ test('实际主进程 Skill IPC 只改风格，四种内置与自定义规则真
   await handlers.get('business:start')(event);
   const catalog = await handlers.get('config:get')(event);
   assert.equal(catalog.answerSkills.length, 5);
+  assert.equal(catalog.interviewLanguages.length, 30);
   const updated = await handlers.get('skills:save')(event, {
     answerSkill: 'interview', systemPrompt: initial.practice.systemPrompt, hotwords: 'PLC，plc\n有限元', autoAsk: true,
   });
@@ -139,11 +140,22 @@ test('实际主进程 Skill IPC 只改风格，四种内置与自定义规则真
   }
   assert.equal(new Set(submitted.map(request => request.body.settings.systemPrompt)).size, 5);
   assert.equal(events.filter(event => event.type === 'done').length, 5);
+  const custom = '只用中文回答。' + '细'.repeat(11993);
+  await handlers.get('skills:save')(event, { answerSkill: 'custom', systemPrompt: custom });
+  const done = new Promise(resolve => { finish = resolve; });
+  await handlers.get('answer:start')(event, { question: 'How?', id: 'custom-en', language: 'en', chinese: true });
+  assert.equal((await done).type, 'done');
+  assert.deepEqual(submitted.at(-1).body.settings, {
+    styleName: '自定义 · 先[Q]外语原话中文意译，逐行交替[A]主答[Z]中译 · 用英语（English）作答 · 逐句中文对照', systemPrompt: custom,
+  });
+  assert.equal((await core.loadConfig(file)).practice.systemPrompt, initial.practice.systemPrompt);
   await assert.rejects(handlers.get('skills:save')(event, { answerSkill: 'invalid', systemPrompt: '' }), /有效的回答风格/);
   await assert.rejects(handlers.get('skills:save')(event, { answerSkill: 'interview', systemPrompt: '', hotwords: false }), /识别热词/);
   const preferences = JSON.parse(await fs.readFile(path.join(root, 'local-data', 'account-preferences.json'), 'utf8'));
   const [personal] = Object.values(preferences);
   assert.equal(personal.practice.answerSkill, 'custom');
+  assert.equal(personal.practice.systemPrompt, custom);
+  assert.equal('language' in personal.practice, false);
   assert.equal(personal.hotwords, 'PLC\n有限元');
   assert.equal(personal.practice.autoAsk, true);
 });

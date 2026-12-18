@@ -112,7 +112,16 @@
         <span id="connection-note" class="connection-note" hidden></span>
         <label class="button secondary" title="让支持的截屏、录屏和屏幕共享跳过此窗口"><input id="window-privacy" type="checkbox" disabled>窗口隐私</label>
       </div>
-      <section class="campus-bar" aria-label="校内账号与场次">
+      <section class="campus-bar" aria-label="面试语言与场次">
+        <button id="interview-language" type="button" popovertarget="language-picker">
+          本场面试语言 <strong id="language-name">中文</strong><span aria-hidden="true">⌄</span>
+        </button>
+        <section id="language-picker" popover="auto" aria-labelledby="language-heading">
+          <h2 id="language-heading">本场面试语言</h2>
+          <p>从下一题起生效。语音识别始终自动判断语言。</p>
+          <div id="language-options"></div>
+        </section>
+        <label id="chinese-option" class="check-label" hidden><input id="show-chinese" type="checkbox">显示中文对照</label>
         <span id="campus-status" role="status" hidden></span>
         <span id="interview-notice" class="status-pill" role="status" hidden></span>
       </section>
@@ -265,7 +274,8 @@
             </div>
           </div>
           <div class="history-review">
-            <h3 id="history-question"></h3>
+            <h3 id="history-question" dir="auto"></h3>
+            <span id="history-language" class="answer-tag" hidden></span>
             <div id="history-answer" class="answer-body"></div>
             <audio id="history-audio" controls hidden></audio>
             <div id="history-audio-actions" hidden>

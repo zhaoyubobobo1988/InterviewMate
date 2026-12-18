@@ -178,14 +178,20 @@ test('主进程分别提交转写和回答，按题停止一条回答', { timeou
       assert(wavStart >= 0);
       assert.equal(requestBody.readUInt32LE(wavStart + 40), id === 'one' ? core.MAX_AUDIO_BYTES : 3200);
       assert(requestBody.includes(Buffer.from('name="question_id"')));
+      assert(!requestBody.includes(Buffer.from('name="language"')));
       res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ text: 'Redis 缓存？', question_id: id, request_id: 'asr-' + id }));
+      res.end(JSON.stringify({ text: 'Redis 缓存？', language: 'Chinese', question_id: id, request_id: 'asr-' + id }));
       return;
     }
     assert.equal(req.url, '/v1/answers/stream');
     const data = JSON.parse(requestBody);
     assert.equal(data.request_id, 'asr-' + data.question_id);
     assert.equal(data.question, 'Redis 缓存？');
+    assert.match(data.settings.styleName, data.question_id === 'one' ? /英语（English）作答 · 逐句中文对照$/ : /仅用日语（Japanese）作答$/);
+    assert.deepEqual(Object.keys(data.settings).sort(), ['styleName', 'systemPrompt']);
+    if (data.question_id === 'one') {
+      assert.match(data.settings.systemPrompt, /用英语（English）作答[\s\S]*\[Q\].*对方原话[\s\S]*\[A\][\s\S]*\[Z\]/);
+    } else assert.doesNotMatch(data.settings.systemPrompt, /\[Q\]/);
     res.setHeader('Content-Type', 'text/event-stream');
     res.write(sse({ type: 'queued', question: data.question, question_id: data.question_id, answer_request_id: 'answer-' + data.question_id }));
     active.set(data.question_id, res);
@@ -194,6 +200,7 @@ test('主进程分别提交转写和回答，按题停止一条回答', { timeou
   const config = { ...core.DEFAULT_CONFIG, asr: { ...provider, baseUrl: 'https://old.invalid/v1' } };
   await core.saveConfig(path.join(root, 'local-data/config.local.json'), config);
   const handlers = new Map(), events = []; let ready, window, cancelled, completed, reloads = 0;
+  const firstText = Promise.withResolvers();
   const stopped = new Promise(resolve => { cancelled = resolve; });
   const answered = new Promise(resolve => { completed = resolve; });
   class Window {
@@ -203,6 +210,7 @@ test('主进程分别提交转写和回答，按题停止一条回答', { timeou
         setWindowOpenHandler() {}, on() {}, reload() { reloads++; },
         send(_channel, event) {
           events.push(event);
+          if (event.type === 'delta' && event.id === 'one') firstText.resolve(event);
           if (event.type === 'cancelled') cancelled();
           if (event.type === 'done') completed();
         },
@@ -246,10 +254,17 @@ test('主进程分别提交转写和回答，按题停止一条回答', { timeou
     const result = await handlers.get('audio:transcribe')(event, { pcm: new ArrayBuffer(id === 'one' ? core.MAX_AUDIO_BYTES : 3200), id });
     assert.equal(result.text, 'Redis 缓存？');
     assert.equal(result.requestId, 'asr-' + id);
-    await handlers.get('answer:start')(event, { question: result.text, id, requestId: result.requestId });
+    assert.equal(result.language, 'Chinese');
+    await handlers.get('answer:start')(event, { question: result.text, id, requestId: result.requestId,
+      language: id === 'one' ? 'en' : 'ja', chinese: id === 'one' });
   }
   await streamsOpened;
   assert.equal(audioCount, 2); assert.equal(contextCount, 0);
+  for (const delta of ['[', 'A]Use a unique ID.', '\n[Z']) {
+    active.get('one').write(sse({ type: 'delta', question_id: 'one', delta }));
+  }
+  active.get('two').write(sse({ type: 'delta', question_id: 'two', delta: '一意なキーを使います。' }));
+  assert.equal((await firstText.promise).delta, 'Use a unique ID.');
   await handlers.get('answer:stop')(event, 'one');
   await stopped;
   assert.deepEqual(events.filter(item => item.type === 'cancelled').map(item => item.id), ['one']);
@@ -269,6 +284,11 @@ test('主进程分别提交转写和回答，按题停止一条回答', { timeou
   await handlers.get('business:end')(event);
   const history = await handlers.get('records:get')(event, 'answer-interview');
   assert.deepEqual(history.questions.map(({ id, status }) => [id, status]), [['one', 'cancelled'], ['two', 'done']]);
+  assert.equal(history.questions[0].asrLanguage, 'Chinese');
+  assert.equal(history.questions[0].answer, 'Use a unique ID.');
+  assert.deepEqual(history.questions[0].presentation, { code: 'en', chinese: true, kinds: ['target'] });
+  assert.equal(history.questions[1].answer, '一意なキーを使います。');
+  assert.deepEqual(history.questions[1].presentation, { code: 'ja', chinese: false });
   await handlers.get('business:logout')(event);
   assert.equal(reloads, 1);
   assert.equal(handlers.has('connection:get'), false);

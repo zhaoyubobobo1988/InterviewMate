@@ -5,6 +5,7 @@ const { createHash, randomUUID } = require('node:crypto');
 const { Readable } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const JSZip = require('jszip');
+const { INTERVIEW_LANGUAGES } = require('./interview-languages.cjs');
 const { InterviewRecordDatabase } = require('./interview-record-db.cjs');
 
 const DATABASE = 'history.sqlite';
@@ -241,7 +242,14 @@ class InterviewRecords {
         '扣时 ' + (record.chargedSeconds === undefined ? '待确认' : record.chargedSeconds + ' 秒')];
       for (const [index, question] of record.questions.entries()) {
         const number = 'Q' + String(index + 1).padStart(3, '0');
-        sections.push('## ' + number, question.text || '录音片段', question.answer || '暂无回答');
+        sections.push('## ' + number, question.text || '录音片段');
+        const display = question.presentation;
+        if (display) {
+          const language = INTERVIEW_LANGUAGES.find(item => item.code === display.code);
+          sections.push('作答语言 · ' + language.name + (display.chinese ? ' · 逐句中文对照' : ''));
+        }
+        const answer = question.answer || '暂无回答';
+        sections.push(display?.chinese ? answer.replaceAll('\n', '  \n') : answer);
         const file = audioLocation(folder, id, question.id, question.audioPath);
         if (!file) continue;
         if (!await fileInfo(file)) {

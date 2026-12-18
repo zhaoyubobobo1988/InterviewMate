@@ -31,6 +31,28 @@ async function fixture(t) {
   return { directory, root, account, records: new InterviewRecords(root) };
 }
 
+test('v1 历史升级保留旧回答，双语展示和转写语种按题保存并可导出', async t => {
+  const { directory, records, account } = await fixture(t);
+  const session = { interview_session_id: 'mixed', started_at: startedAt };
+  await records.begin(account, session);
+  await records.updateQuestion(account, 'mixed', { id: 'old', answer: '旧回答' });
+  const db = new InterviewRecordDatabase(path.join(records.folder(account), 'history.sqlite'));
+  db.db.exec('ALTER TABLE questions DROP COLUMN asr_language; ALTER TABLE questions DROP COLUMN presentation; PRAGMA user_version=1;');
+  db.close();
+
+  const presentation = { code: 'ja', chinese: true, kinds: ['target', 'translation'] };
+  await records.updateQuestion(account, 'mixed', { id: 'new', transcript: '怎么做？', asrLanguage: 'Chinese' });
+  await records.updateQuestion(account, 'mixed', { id: 'new', presentation, answer: '再試行します。\n我会重试。', status: 'done' });
+  const [old, current] = (await records.get(account, 'mixed')).questions;
+  assert.equal(old.answer, '旧回答');
+  assert.equal(old.presentation, undefined);
+  assert.deepEqual(current.presentation, presentation);
+  assert.equal(current.asrLanguage, 'Chinese');
+  const file = await records.export(account, 'mixed', path.join(directory, 'mixed.zip'));
+  const zip = await JSZip.loadAsync(await fs.readFile(file));
+  assert.match(await zip.file('面试记录.md').async('string'), /日语 · 逐句中文对照\n\n再試行します。  \n我会重试。/);
+});
+
 test('SQLite 初始化并按账号查询和统计，录音缺失时仍能导出整场问答', async t => {
   const { directory, account, records } = await fixture(t);
   const other = { ...account, userId: randomUUID() };

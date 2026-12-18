@@ -19,10 +19,49 @@ const LEDGER_PAGE_SIZE = 50;
 let ledgerRequest = 0, ledgerOffset = 0;
 let quotaUsageCheck = 0, quotaUsage = {};
 let answerSkills = [], customSystemPrompt = '';
+let interviewLanguages = [], interviewLanguage = 'zh';
 const automaticAnswers = new Map();
 const answerCards = new Map();
 let selectedAnswer;
 let historySession, historyRecord, historyQuestion, historyAudioUrl, historyRequest = 0;
+
+function chooseLanguage(code) {
+  if (code !== interviewLanguage) $('show-chinese').checked = code !== 'zh';
+  interviewLanguage = code;
+  $('chinese-option').hidden = code === 'zh';
+  for (const button of $('language-options').children) {
+    const selected = button.dataset.language === code;
+    button.setAttribute('aria-pressed', String(selected));
+    if (selected) $('language-name').textContent = button.textContent;
+  }
+}
+
+function buildLanguageOptions(languages) {
+  interviewLanguages = languages;
+  for (const language of languages) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.language = language.code;
+    button.textContent = language.name;
+    button.title = language.english;
+    button.onclick = () => {
+      chooseLanguage(language.code);
+      $('language-picker').hidePopover();
+      $('interview-language').focus();
+    };
+    $('language-options').append(button);
+  }
+  chooseLanguage('zh');
+}
+
+function questionLanguage() {
+  return interviewLanguage === 'zh' ? {} : { language: interviewLanguage, chinese: $('show-chinese').checked };
+}
+
+function languageLabel(code, chinese) {
+  const name = interviewLanguages.find(item => item.code === code)?.name || code;
+  return name + (chinese ? ' · 中文对照' : '');
+}
 
 function updateStopButton() { $('stop-answer').disabled = !answering && !automaticAnswers.size; }
 
@@ -221,6 +260,11 @@ function showBusiness(value) {
   business = value || {};
   const { username, balance, balanceRefreshFailed, interview, settlement, endPending } = business;
   const signedIn = Boolean(username);
+  const sceneEnded = hadInterview && (!interview || hadInterview.interview_session_id !== interview.interview_session_id);
+  if (username !== previous.username || sceneEnded) {
+    chooseLanguage('zh');
+    questionQueue = [];
+  }
   if (username !== previous.username) window.KnowledgeUI.clearServerDocuments();
   if (interview || username !== previous.username) audioCheck?.abort();
   const recovered = signedIn && previous.balanceRefreshFailed && !balanceRefreshFailed;
@@ -410,25 +454,29 @@ function transcriptCard(source, bytes) {
   const heading = document.createElement('div'); heading.className = 'item-meta';
   heading.textContent = `${audioSourceName(source)} · ${(bytes / 32000).toFixed(1)} 秒`;
   const text = document.createElement('p'); const status = document.createElement('span'); status.className = 'item-status';
+  const meaning = document.createElement('p');
+  meaning.className = 'transcript-meaning'; meaning.lang = 'zh'; meaning.hidden = true;
   const actions = document.createElement('div'); actions.className = 'transcript-actions';
   const ask = document.createElement('button');
   ask.type = 'button'; ask.className = 'text-button'; ask.textContent = '用这句提问'; ask.hidden = true;
   actions.append(status, ask);
-  item.append(heading, text, actions); $('segments').prepend(item);
-  return { item, text, status, ask };
+  item.append(heading, text, meaning, actions); $('segments').prepend(item);
+  return { item, text, meaning, status, ask };
 }
-function showTranscription({ text, status, ask }, result, id) {
+function showTranscription({ text, meaning, status, ask }, result, id) {
+  text.dir = 'auto';
   text.textContent = result.text || '这一段没有识别到文字';
   status.textContent = `识别完成 · 提交后 ${result.elapsedMs} ms`;
   if (result.text.trim()) {
     text.id = `transcript-${id}`;
+    meaning.id = `meaning-${id}`;
     ask.setAttribute('aria-describedby', text.id);
     ask.onclick = () => enqueueQuestion(result.text, result.requestId, id, ask);
     ask.hidden = false;
   }
 }
-function openAutomaticAnswer(id, ask) {
-  const card = createAnswerCard('正在识别问题…', id, ask);
+function openAutomaticAnswer(id, ask, options) {
+  const card = createAnswerCard('正在识别问题…', id, ask, options);
   card.status.textContent = '等待语音识别';
   automaticAnswers.set(id, card);
   updateStopButton();
@@ -442,7 +490,7 @@ function startAutomaticAnswer(id, result) {
   }
   card.title.textContent = result.text;
   card.status.textContent = '已识别 · 正在提交回答';
-  window.workbench.ask(result.text, { id, requestId: result.requestId })
+  window.workbench.ask(result.text, { id, requestId: result.requestId, ...card.options })
     .catch(error => finishCard(id, { type: 'error', message: error.message }));
 }
 function newSegment(pcm, source = captureSource) {
@@ -456,6 +504,7 @@ function newSegment(pcm, source = captureSource) {
   }
   text.textContent = '等待识别…'; pendingTranscriptions++; queueStatus();
   const scene = business.interview.interview_session_id;
+  const options = questionLanguage();
   const previous = transcriptionQueues.get(source) || Promise.resolve();
   const work = previous.then(async () => {
     const reason = requestBlockReason() || (business.interview.interview_session_id !== scene ? '原面试已结束' : '');
@@ -466,11 +515,12 @@ function newSegment(pcm, source = captureSource) {
     status.textContent = '正在请求语音识别';
     const automatic = $('auto-ask').checked;
     const id = crypto.randomUUID();
-    if (automatic) openAutomaticAnswer(id, card.ask);
+    if (automatic) openAutomaticAnswer(id, card.ask, options);
     try {
       const result = await window.workbench.transcribe(pcm, { id });
       showTranscription(card, result, id);
-      startAutomaticAnswer(id, result);
+      if (business.interview && business.interview.interview_session_id === scene) startAutomaticAnswer(id, result);
+      else finishCard(id, { type: 'cancelled', message: '原面试已结束，未提交回答' });
     } catch (error) {
       text.textContent = '识别未完成'; status.textContent = error.message; item.classList.add('failed');
       finishCard(id, { type: 'error', message: error.message });
@@ -633,16 +683,16 @@ function enqueueQuestion(question, requestId, id, ask) {
   const blocked = requestBlockReason();
   if (blocked) { toast(blocked); return; }
   if (questionQueue.some(entry => entry.id === id)) return;
-  questionQueue.push({ question, requestId, id, ask }); queueStatus(); runNextQuestion();
+  questionQueue.push({ question, requestId, id, ask, options: questionLanguage() }); queueStatus(); runNextQuestion();
 }
 async function runNextQuestion() {
   if (answering || !questionQueue.length) return;
   answering = true;
-  const { question, requestId, id, ask } = questionQueue.shift();
+  const { question, requestId, id, ask, options } = questionQueue.shift();
   queueStatus();
-  currentAnswer = createAnswerCard(question, id, ask);
+  currentAnswer = createAnswerCard(question, id, ask, options);
   updateStopButton();
-  try { await window.workbench.ask(question, { id, requestId }); }
+  try { await window.workbench.ask(question, { id, requestId, ...options }); }
   catch (error) { finishCard(id, { type: 'error', message: error.message }); }
 }
 function selectAnswer(card) {
@@ -656,8 +706,25 @@ function showAnswer(card) {
   selectAnswer(card);
   answers.scrollTop += card.article.getBoundingClientRect().top - answers.getBoundingClientRect().top;
 }
-function renderAnswerText(body, content) {
+function appendAnswerLine(body, kind, code) {
+  const line = document.createElement(kind === 'code' ? 'pre' : 'p');
+  line.className = 'line-' + kind;
+  line.dir = 'auto';
+  if (kind === 'meaning' || kind === 'translation') line.lang = 'zh';
+  else if (kind === 'target') line.lang = code;
+  body.append(line);
+  return line;
+}
+
+function renderAnswerText(body, content, presentation) {
   body.replaceChildren();
+  if (presentation?.kinds?.length) {
+    content.split('\n').forEach((text, i) => {
+      appendAnswerLine(body, presentation.kinds[i], presentation.code).textContent = text;
+    });
+    return;
+  }
+  body.dir = 'auto';
   let list;
   for (const line of content.split(/\r?\n/)) {
     const marker = /^(?:([-+*])|(\d+)\.)\s+(.*)$/.exec(line.trimStart());
@@ -683,12 +750,14 @@ function renderAnswerText(body, content) {
     (list || body).append(node);
   }
 }
-function createAnswerCard(question, id, ask) {
+function createAnswerCard(question, id, ask, options = {}) {
   $('answer-empty')?.remove();
   const article = document.createElement('article'); article.className = 'answer-item';
   article.id = `answer-${id}`;
-  const tag = document.createElement('span'); tag.className = 'answer-tag'; tag.textContent = `服务端 · ${answerSkills.find(skill => skill.id === config.practice.answerSkill).name}`;
-  const title = document.createElement('h3'); title.textContent = question;
+  const style = answerSkills.find(skill => skill.id === config.practice.answerSkill).name;
+  const label = options.language ? style + ' · ' + languageLabel(options.language, options.chinese) : style;
+  const tag = document.createElement('span'); tag.className = 'answer-tag'; tag.textContent = '服务端 · ' + label;
+  const title = document.createElement('h3'); title.dir = 'auto'; title.textContent = question;
   const body = document.createElement('div'); body.className = 'answer-body'; body.textContent = '等待模型返回…';
   const status = document.createElement('div'); status.className = 'answer-meta'; status.textContent = '已提交问题';
   const cancel = document.createElement('button');
@@ -700,7 +769,7 @@ function createAnswerCard(question, id, ask) {
   article.append(tag, title, body, status, cancel); $('answers').append(article);
   ask.textContent = '查看回答';
   ask.setAttribute('aria-controls', article.id);
-  const card = { id, article, tag, title, body, status, cancel, ask, content: '' };
+  const card = { id, article, tag, label, options, title, body, status, cancel, ask, content: '' };
   answerCards.set(id, card);
   if (!selectedAnswer) selectAnswer(card);
   return card;
@@ -740,10 +809,23 @@ window.workbench.onAnswer(event => {
     card.waiting = event.type === 'queued'; queueStatus();
     if (event.question) card.title.textContent = event.question;
     card.status.textContent = event.type === 'queued' ? '已识别，等待服务端回答' : '正在请求回答模型';
-    if (event.model) card.tag.textContent = `${event.model} · ${event.styleName}`;
+    if (event.model) card.tag.textContent = `${event.model} · ${card.options.language ? card.label : event.styleName}`;
   } else if (event.type === 'delta') {
     card.content += event.delta;
-    renderAnswerText(card.body, card.content);
+    if (card.options.chinese && event.lineKind) {
+      if (!card.line) card.body.replaceChildren();
+      card.line = appendAnswerLine(card.body, event.lineKind, card.options.language);
+      card.liveMeaning = event.lineKind === 'meaning' ? $(`meaning-${card.id}`) : null;
+      if (card.liveMeaning) {
+        card.liveMeaning.hidden = false;
+        card.ask.setAttribute('aria-describedby', `transcript-${card.id} ${card.liveMeaning.id}`);
+      }
+    }
+    if (card.line) {
+      const fragment = event.lineKind ? event.delta.replace(/^\n/, '') : event.delta;
+      card.line.append(fragment);
+      card.liveMeaning?.append(fragment);
+    } else renderAnswerText(card.body, card.content);
     card.status.textContent = `生成中 · 首字 ${event.firstMs} ms`;
   } else if (['done', 'error', 'cancelled'].includes(event.type)) {
     finishCard(event.id, event);
@@ -775,7 +857,10 @@ function showHistoryQuestion(question) {
   historyQuestion = question;
   $('history-detail').scrollTop = 0;
   $('history-question').textContent = question?.text || (question ? '录音片段' : '本场暂无问题');
-  renderAnswerText($('history-answer'), question?.answer || (question ? '暂无回答' : ''));
+  const display = question?.presentation;
+  $('history-language').hidden = !display;
+  if (display) $('history-language').textContent = languageLabel(display.code, display.chinese);
+  renderAnswerText($('history-answer'), question?.answer || (question ? '暂无回答' : ''), display);
   $('history-audio-actions').hidden = !question?.hasAudio;
   for (const button of historySession.questions.children) button.setAttribute('aria-current', String(button.dataset.question === question?.id));
 }
@@ -1055,6 +1140,7 @@ async function enterCampusWorkspace() {
     const result = await window.workbench.getConfig();
     if (!answerSkills.length) {
       answerSkills = result.answerSkills;
+      buildLanguageOptions(result.interviewLanguages);
       buildSkillOptions();
     }
     updateConfig(result.config);

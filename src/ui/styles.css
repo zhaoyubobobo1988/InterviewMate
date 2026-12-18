@@ -180,6 +180,30 @@ h3 { font-size: 15px; line-height: 1.7; margin: 0; font-weight: 600; }
 .campus-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 12px; color: #756957; font-size: 12px; }
 .campus-bar:not(:has(> :not([hidden]))) { display: none; }
 .campus-bar [role="status"] { flex: 1; }
+#interview-language {
+  anchor-name: --language-control; display: inline-flex; align-items: center; gap: 9px;
+  border: 1px solid var(--border); border-radius: 9px; padding: 7px 11px; background: var(--surface); color: #705e48;
+}
+#interview-language strong { color: var(--accent); font-weight: 600; }
+#interview-language span { font-size: 15px; line-height: 1; }
+#interview-language:hover, #interview-language:has(+ :popover-open) { border-color: var(--accent); }
+#chinese-option { margin: 0 10px 0 0; color: #675640; font-size: 12px; }
+#language-picker {
+  position: fixed; position-anchor: --language-control; inset: auto; margin: 0;
+  top: calc(anchor(bottom) + 7px); left: anchor(left); width: min(604px, 95vw);
+  max-height: calc(100vh - anchor(bottom) - 24px); overflow: auto;
+  padding: 18px; color: #493a2b; background: #fffaf2; border: 1px solid #c7b393;
+  border-radius: 14px; box-shadow: 0 12px 30px #543a2231;
+}
+#language-picker h2 { font-family: var(--serif); font-size: 17px; }
+#language-picker p { margin: 5px 0 15px; color: #756957; font-size: 12px; }
+#language-options { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 7px; }
+#language-options button {
+  padding: 10px 2px; font-size: 13px; color: #594a3a; background: #fffdf8;
+  border: 1px solid #e4d9c7; border-radius: 8px;
+}
+#language-options button:hover { border-color: var(--accent); background: #f6ecde; }
+#language-options button[aria-pressed=true] { background: #795238; border-color: #795238; color: white; font-weight: 600; }
 .campus-panel { max-width: 460px; padding: 24px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
 .campus-panel p { margin: 10px 0; color: #756957; line-height: 1.6; }
 .campus-access {
@@ -333,6 +357,11 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent); }
 .transcript-item:has(button[aria-current="true"]:not([hidden])) { background: #eee6da; box-shadow: inset 3px 0 var(--accent); }
 .item-meta { font-size: 10px; color: #a09380; }
 .transcript-item p { font-size: 13px; line-height: 1.75; margin: 6px 0; color: #5c5141; white-space: pre-wrap; overflow-wrap: anywhere; }
+.transcript-item .transcript-meaning {
+  margin: 5px 0 8px; padding-inline-start: 9px; border-inline-start: 2px solid #b58d6c;
+  line-height: 1.6; font-weight: 500; color: #503c2d;
+}
+.transcript-meaning::before { content: '中文'; color: #88613c; font-size: 11px; margin-right: 7px; }
 .item-status { display: block; font-size: 9px; color: #a49682; line-height: 1.6; }
 .transcript-actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 3px 8px; }
 .transcript-actions .text-button { min-height: 24px; }
@@ -342,6 +371,14 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent); }
 .answer-item h3 { font-size: 14px; margin-bottom: 16px; overflow-wrap: anywhere; }
 .answer-body { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 2; color: #5c5142; }
 .answer-body p { margin: 0 0 8px; }
+.answer-body .line-meaning {
+  padding: 8px 12px; margin-bottom: 14px; background: #f2ece0; border-inline-start: 3px solid #ae8764;
+  border-radius: 5px; line-height: 1.65; color: #624e37;
+}
+.line-meaning::before { content: '中文题意'; font-size: 11px; color: #88613c; font-weight: 600; margin-right: 10px; }
+.answer-body .line-target { font-size: 16px; font-weight: 500; color: #3f3224; line-height: 1.55; margin: 12px 0 2px; }
+.answer-body .line-translation { font-size: 13px; line-height: 1.65; color: #776958; margin: 0; }
+.answer-body .line-code { white-space: pre-wrap; font: 13px/1.6 monospace; margin: 0; padding: 0 10px; background: #f3eee5; }
 .answer-body :is(ul, ol) { padding-inline-start: 23px; margin: 0 0 8px; }
 #interview-history {
   display: flex; flex-direction: column;

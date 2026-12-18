@@ -1,6 +1,6 @@
 const { DatabaseSync } = require('node:sqlite');
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 const SCHEMA = `
   CREATE TABLE interviews (
     id TEXT PRIMARY KEY NOT NULL,
@@ -17,7 +17,9 @@ const SCHEMA = `
     id TEXT NOT NULL,
     question TEXT,
     transcript TEXT,
+    asr_language TEXT,
     answer TEXT,
+    presentation TEXT,
     status TEXT CHECK (status IN ('done', 'error', 'cancelled')),
     audio_path TEXT,
     audio_recorded_at TEXT,
@@ -41,7 +43,13 @@ class InterviewRecordDatabase {
         this.db.exec(SCHEMA);
         this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
       });
-      if (this.db.prepare('PRAGMA user_version').get().user_version !== SCHEMA_VERSION) {
+      const version = this.db.prepare('PRAGMA user_version').get().user_version;
+      if (version === 1) this.transaction(() => {
+        this.db.exec(`ALTER TABLE questions ADD COLUMN asr_language TEXT;
+                      ALTER TABLE questions ADD COLUMN presentation TEXT;
+                      PRAGMA user_version = 2;`);
+      });
+      else if (version !== SCHEMA_VERSION) {
         throw new Error('本机面试记录数据库版本不受支持');
       }
     } catch (error) {
@@ -77,19 +85,23 @@ class InterviewRecordDatabase {
     `).run(endedAt ?? null, elapsedSeconds ?? null, chargedSeconds ?? null, id).changes !== 0;
   }
 
-  saveQuestion(interviewId, { id, text, transcript, answer, status }, audio) {
+  saveQuestion(interviewId, { id, text, transcript, asrLanguage, answer, presentation, status }, audio) {
     return this.db.prepare(`
-      INSERT INTO questions (interview_id, id, question, transcript, answer, status, audio_path, audio_recorded_at, audio_bytes)
-      SELECT id, ?, ?, ?, ?, ?, ?, ?, ? FROM interviews WHERE id = ?
+      INSERT INTO questions (interview_id, id, question, transcript, asr_language, answer, presentation,
+                             status, audio_path, audio_recorded_at, audio_bytes)
+      SELECT id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM interviews WHERE id = ?
       ON CONFLICT (interview_id, id) DO UPDATE SET
         question = coalesce(excluded.question, question),
         transcript = coalesce(excluded.transcript, transcript),
+        asr_language = coalesce(excluded.asr_language, asr_language),
         answer = coalesce(excluded.answer, answer),
+        presentation = coalesce(excluded.presentation, presentation),
         status = coalesce(excluded.status, status),
         audio_path = coalesce(excluded.audio_path, audio_path),
         audio_recorded_at = coalesce(excluded.audio_recorded_at, audio_recorded_at),
         audio_bytes = coalesce(excluded.audio_bytes, audio_bytes)
-    `).run(id, text ?? null, transcript ?? null, answer ?? null, status ?? null,
+    `).run(id, text ?? null, transcript ?? null, asrLanguage ?? null, answer ?? null,
+      presentation ? JSON.stringify(presentation) : null, status ?? null,
       audio?.path ?? null, audio?.recordedAt ?? null, audio?.bytes ?? null, interviewId).changes !== 0;
   }
 
@@ -108,6 +120,8 @@ class InterviewRecordDatabase {
     `).all(id).map(row => ({
       id: row.id, text: row.question ?? row.transcript ?? undefined,
       transcript: row.transcript ?? undefined, answer: row.answer ?? undefined, status: row.status ?? undefined,
+      ...(row.asr_language && { asrLanguage: row.asr_language }),
+      ...(row.presentation && { presentation: JSON.parse(row.presentation) }),
       audioPath: row.audio_path, audioRecordedAt: row.audio_recorded_at, audioBytes: row.audio_bytes,
     }));
     return { ...interviewView(interview), questions };

@@ -19,6 +19,8 @@ async function workspace(workbench = {}) {
       setAttribute(name, value) { this.attributes[name] = value; },
       classList: { add() {}, remove() {}, toggle() {} },
       get firstElementChild() { return this.children[0]; },
+      set id(value) { this._id = value; elements.set(value, this); },
+      get id() { return this._id; },
       append(...children) { this.children.push(...children); },
       appendChild(child) { this.children = this.children.filter(item => item !== child).concat(child); },
       replaceChildren(...children) { this.children = children; },
@@ -386,6 +388,143 @@ test('在同一份识别列表定位回答，流式更新保留阅读位置', as
   assert.equal(questions[1].attributes['aria-current'], 'false');
 });
 
+test('工作台选择和切换只影响新题，转写队列、并行回答和历史各自保留语种', async () => {
+  let answer;
+  const requests = [];
+  const { context, elements } = await workspace({
+    onAnswer(callback) { answer = callback; },
+    async transcribe(_pcm, { id }) {
+      return { text: '重试时 how do you prevent duplicate writes?', language: 'Chinese', requestId: id };
+    },
+    async ask(question, options) { requests.push({ question, ...options }); },
+  });
+  context.languages = require('../src/interview-languages.cjs').INTERVIEW_LANGUAGES;
+  const run = code => vm.runInContext(code, context);
+  run(`config = { practice: { answerSkill: 'custom' }, asr: {ready: true} };
+    answerSkills = [{ id:'custom', name:'自定义' }];
+    showBusiness({username:'student'}); buildLanguageOptions(languages); $('auto-ask').checked = true;`);
+  const buttons = elements.get('language-options').children;
+  const choose = code => buttons.find(item => item.dataset.language === code).onclick();
+  assert.equal(buttons.length, 30);
+  assert.equal(elements.get('chinese-option').hidden, true);
+  choose('en');
+  assert.equal(buttons[1].attributes['aria-pressed'], 'true');
+  assert.equal(elements.get('show-chinese').checked, true);
+  run("showBusiness({username:'student', interview:{interview_session_id:'demo'}})");
+  const submit = () => run("newSegment(new Int16Array(16).buffer, 'system')");
+  submit();
+  elements.get('show-chinese').checked = false;
+  submit();
+  choose('ja');
+  submit();
+  choose('zh');
+  await Promise.all(run('transcriptionQueues.values()'));
+  assert.deepEqual(requests.map(req => [req.language, req.chinese]), [['en', true], ['en', false], ['ja', true]]);
+  const [first, second, third] = requests;
+  const card = item => run('answerCards').get(item.id);
+  const firstMeaning = elements.get('meaning-' + first.id);
+  const thirdMeaning = elements.get('meaning-' + third.id);
+  assert.equal(firstMeaning.hidden, true);
+  answer({ id: first.id, type: 'delta', lineKind: 'meaning', delta: '如何防止' });
+  assert.equal(firstMeaning.hidden, false);
+  assert.equal(firstMeaning.children.join(''), '如何防止');
+  answer({ id: third.id, type: 'delta', lineKind: 'meaning', delta: '另一个问题' });
+  answer({ id: first.id, type: 'delta', delta: '重复写入？' });
+  answer({ id: third.id, type: 'delta', lineKind: 'target', delta: '\nタスクIDを使います。' });
+  answer({ id: second.id, type: 'delta', delta: 'Use a key.' });
+  answer({ id: first.id, type: 'delta', lineKind: 'target', delta: '\nUse' });
+  answer({ id: first.id, type: 'delta', delta: ' an ID.' });
+  answer({ id: first.id, type: 'delta', lineKind: 'translation', delta: '\n使用 ID。' });
+  assert.equal(card(first).body.children[1].children.join(''), 'Use an ID.');
+  assert.equal(card(second).content, 'Use a key.');
+  assert.equal(card(third).body.children[1].lang, 'ja');
+  assert.equal(firstMeaning.children.join(''), '如何防止重复写入？');
+  assert.equal(thirdMeaning.children.join(''), '另一个问题');
+  assert.equal(elements.get('meaning-' + second.id).hidden, true);
+  assert.equal(elements.get('transcript-' + first.id).textContent, first.question);
+  answer({ id: first.id, type: 'done' });
+  answer({ id: first.id, type: 'delta', delta: '过期分片' });
+  answer({ id: third.id, type: 'error', message: '网络中断' });
+  assert.equal(card(third).content, '另一个问题\nタスクIDを使います。');
+  assert.equal(card(first).content, '如何防止重复写入？\nUse an ID.\n使用 ID。');
+  context.saved = { text: first.question, answer: card(first).content,
+    presentation: { code: 'en', chinese: true, kinds: ['meaning','target','translation'] } };
+  run("historySession = { questions: {children: []} }; showHistoryQuestion(saved)");
+  assert.equal(elements.get('history-language').textContent, '英语 · 中文对照');
+  assert.equal(elements.get('history-answer').children[2].textContent, '使用 ID。');
+  choose('ko');
+  run("showBusiness({username:'student'})");
+  assert.equal(elements.get('language-name').textContent, '中文');
+  assert.equal(elements.get('chinese-option').hidden, true);
+});
+
+test('手动提问把外语陈述的中文意思配回原话，中文或关闭对照时保持原样', async () => {
+  let answer;
+  const { context, elements } = await workspace({
+    onAnswer(callback) { answer = callback; }, async ask() {},
+  });
+  context.languages = require('../src/interview-languages.cjs').INTERVIEW_LANGUAGES;
+  vm.runInContext(`config = { practice: { answerSkill: 'test' }, asr: {ready:true} };
+    answerSkills = [{ id:'test', name:'测试' }]; buildLanguageOptions(languages);
+    showBusiness({username:'student', interview:{}});
+    for (const id of ['enabled', 'disabled', 'zh']) {
+      const row = transcriptCard('system', 16000);
+      showTranscription(row, { text: "Let's imagine you are applying for a new job.", requestId: id, elapsedMs: 1 }, id);
+      chooseLanguage(id === 'zh' ? 'zh' : 'en');
+      if (id === 'disabled') $('show-chinese').checked = false;
+      row.ask.onclick();
+    }`, context);
+  for (const id of ['enabled', 'disabled', 'zh']) {
+    answer({ id, type: 'delta', lineKind: 'meaning', delta: '假设你正在申请一份新工作。' });
+    answer({ id, type: 'delta', lineKind: 'target', delta: '\nSure.' });
+    answer({ id, type: 'done' });
+    const el = elements.get('meaning-' + id);
+    assert.equal(el.hidden, id !== 'enabled');
+    assert.equal(el.children.join(''), id === 'enabled' ? '假设你正在申请一份新工作。' : '');
+  }
+});
+
+test('转写期间换场，旧场次的问题不会自动投到新场次', async () => {
+  const finished = Promise.withResolvers(), started = Promise.withResolvers();
+  const requests = [];
+  const { context } = await workspace({
+    transcribe() { started.resolve(); return finished.promise; },
+    async ask(question) { requests.push(question); },
+  });
+  const run = code => vm.runInContext(code, context);
+  run(`config = {practice:{answerSkill:'test'}, asr:{ready:true}};
+    answerSkills = [{id:'test',name:'测试'}];
+    showBusiness({username:'student',interview:{interview_session_id:'a'}});
+    $('auto-ask').checked=true; chooseLanguage('ja');
+    newSegment(new Int16Array(16).buffer, 'system');`);
+  await started.promise;
+  run("showBusiness({username:'student',interview:{interview_session_id:'b'}})");
+  finished.resolve({ text: '以前的提问', requestId: 'asr-a' });
+  await Promise.all(run('transcriptionQueues.values()'));
+  assert.equal(requests.length, 0);
+  assert.equal(run('automaticAnswers.size'), 0);
+  assert.equal(run('interviewLanguage'), 'zh');
+});
+
+test('手动排队时按点击时的语言提交，前题结束不重新读取设置', async () => {
+  let answer;
+  const requests = [];
+  const { context } = await workspace({
+    onAnswer(callback) { answer = callback; },
+    async ask(_question, options) { requests.push({ ...options }); },
+  });
+  context.languages = require('../src/interview-languages.cjs').INTERVIEW_LANGUAGES;
+  vm.runInContext(`config = { practice: { answerSkill: 'test' }, asr:{ready:true} };
+    answerSkills = [{ id:'test', name:'测试' }]; buildLanguageOptions(languages);
+    showBusiness({username:'student', interview:{}});
+    chooseLanguage('de'); enqueueQuestion('Wie?', '1', 'de', document.createElement('button'));
+    chooseLanguage('fr'); enqueueQuestion('Pourquoi?', '2', 'fr', document.createElement('button'));
+    chooseLanguage('zh');`, context);
+  assert.equal(requests.length, 1);
+  answer({ type: 'done', id: 'de' });
+  assert.deepEqual(requests.map(item => item.language), ['de', 'fr']);
+});
+
 test('断句后提交一次转写，显示文字后再请求回答', async () => {
   let answer;
   const submitted = [], asked = [];
@@ -420,7 +559,7 @@ test('断句后提交一次转写，显示文字后再请求回答', async () =>
   vm.runInContext("newSegment(new Int16Array(1600).buffer, 'system')", context);
   await Promise.all(vm.runInContext('transcriptionQueues.values()', context));
   assert.equal(asked.length, 1);
-  const manual = elements.get('segments').children[0].children[2].children[1];
+  const manual = elements.get('segments').children[0].children.at(-1).children[1];
   assert.equal(manual.textContent, '用这句提问');
   manual.onclick();
   assert.deepEqual(asked[1], { question: text, id: submitted[1].id, requestId: 'asr-1' });

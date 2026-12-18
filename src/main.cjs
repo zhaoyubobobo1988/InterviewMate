@@ -6,6 +6,8 @@ const { pathToFileURL } = require('node:url');
 const { performance } = require('node:perf_hooks');
 const { platform, release } = require('node:os');
 const { MAX_AUDIO_BYTES, DEFAULT_CONFIG, ANSWER_SKILLS, resolveSystemPrompt, validateConfig, loadConfig, hasServiceConfig, publicConfig, headers, transcribeResult, pcmToWav } = require('./core.cjs');
+const { INTERVIEW_LANGUAGES, answerLanguage } = require('./interview-languages.cjs');
+const { BilingualStream } = require('./bilingual-stream.cjs');
 const { ServerAnswers } = require('./server-answers.cjs');
 const { BusinessSession } = require('./business-session.cjs');
 const { createCampusConnection, loadCampusConnection } = require('./campus-connection.cjs');
@@ -122,8 +124,24 @@ async function refreshUpdate(campus) {
   if (window && !window.isDestroyed()) window.webContents.send('update:status', updateStatus());
 }
 
-function answerSettings() {
-  return { systemPrompt: resolveSystemPrompt(config.practice), styleName: ANSWER_SKILLS.find(skill => skill.id === config.practice.answerSkill).name };
+function answerSettings(suffix, compare) {
+  const skill = ANSWER_SKILLS.find(item => item.id === config.practice.answerSkill);
+  let systemPrompt = resolveSystemPrompt(config.practice);
+  let styleName = skill.name + suffix;
+  if (compare) {
+    // Older servers pass the style through without installing the bilingual line protocol.
+    const format = `
+
+【本题排版】${styleName}。必须保留以下方括号标记，每行一个标记，标记后直接写正文，不寒暄或解释格式。
+[Q]若 question 有外语发言，首行必须给出其简体中文意思（包括陈述、情景铺垫和没有问号的对话）。翻译对方原话，不能用回答的译文代替。纯中文或仅夹外语技术名词时省略此行。
+[A]一句目标语言回答
+[Z]上一句的中文翻译
+每个 [A] 后立即换行给出 [Z]，然后才写下一句，禁止整段答完再翻译。[C] 用于单独成行的代码或公式，只写一次。`;
+    // Keep a long custom preference intact within the existing 12,000-character limit.
+    if (systemPrompt.length + format.length <= 12000) systemPrompt += format;
+    else styleName = skill.name + ' · 先[Q]外语原话中文意译，逐行交替[A]主答[Z]中译' + suffix;
+  }
+  return { systemPrompt, styleName };
 }
 
 async function releaseDraft() {
@@ -276,7 +294,8 @@ if (primaryInstance) app.whenReady().then(async () => {
     } catch (error) { console.error('系统音频采集失败:', error.message); callback(null); }
   });
   handle('config:get', () => ({
-    config: publicConfig(config), answerSkills: ANSWER_SKILLS, version: app.getVersion(), business: business.state(),
+    config: publicConfig(config), answerSkills: ANSWER_SKILLS, interviewLanguages: INTERVIEW_LANGUAGES,
+    version: app.getVersion(), business: business.state(),
     windowPrivacy: window.isContentProtected(), supportContact: campus?.supportContact || '', update: updateStatus(),
   }));
   handle('window:privacy', async enabled => {
@@ -427,8 +446,11 @@ if (primaryInstance) app.whenReady().then(async () => {
     try {
       rememberRecord(account, records.updateQuestion(account, provider.interviewId, { id: input.id }, pcmToWav(pcm)));
       const result = await transcribeResult(provider, pcm, controller.signal, input.id, fetchService);
-      rememberRecord(account, records.updateQuestion(account, provider.interviewId, { id: input.id, transcript: result.text }));
-      return { text: result.text, requestId: result.request_id, elapsedMs: Math.round(performance.now() - start) };
+      const language = typeof result.language === 'string' ? result.language : undefined;
+      rememberRecord(account, records.updateQuestion(account, provider.interviewId, {
+        id: input.id, transcript: result.text, asrLanguage: language,
+      }));
+      return { text: result.text, language, requestId: result.request_id, elapsedMs: Math.round(performance.now() - start) };
     } finally { asrControllers.delete(controller); }
   });
   handle('answer:start', input => {
@@ -438,7 +460,9 @@ if (primaryInstance) app.whenReady().then(async () => {
     const { id, requestId } = input;
     if (!isRequestId(id) || (requestId !== undefined && !isRequestId(requestId))) throw new Error('无效的题目或转写编号');
     if (answerControllers.has(id)) throw new Error('此题正在回答');
-    const context = answerSettings();
+    const { suffix, presentation } = answerLanguage(input.language, input.chinese);
+    const context = answerSettings(suffix, presentation.chinese);
+    const stream = presentation.chinese ? new BilingualStream() : null;
     const owner = library;
     const version = owner?.enabledVersion;
     const account = business.account;
@@ -449,11 +473,15 @@ if (primaryInstance) app.whenReady().then(async () => {
     const rememberAnswer = status => {
       if (archived) return;
       archived = true;
-      rememberRecord(account, records.updateQuestion(account, provider.interviewId, { id, text: question, answer, status }));
+      if (stream) presentation.kinds = stream.kinds;
+      rememberRecord(account, records.updateQuestion(account, provider.interviewId, {
+        id, text: question, answer, status, presentation,
+      }));
     };
     controller.signal.addEventListener('abort', () => rememberAnswer('cancelled'), { once: true });
     answerControllers.set(id, controller);
     serverAnswers.answer(provider, context, question, event => {
+      if (controller.signal.aborted) return;
       if (event.type === 'knowledge' && version && library === owner &&
           ['knowledge_changed', 'knowledge_not_ready'].includes(event.reason)) {
         void owner.run(async () => {
@@ -461,7 +489,16 @@ if (primaryInstance) app.whenReady().then(async () => {
         }).catch(error => logRequest('knowledge:version', 'failed', { code: error.name }));
       }
       if (event.type === 'done') { doneEvent = event; return; }
-      if (event.type === 'delta') answer += event.delta;
+      if (event.type === 'delta') {
+        if (stream) {
+          stream.push(event.delta, (delta, lineKind) => {
+            answer += delta;
+            publishEvent({ ...event, delta, lineKind });
+          });
+          return;
+        }
+        answer += event.delta;
+      }
       publishEvent(event);
     }, controller.signal,
       { question_id: id, request_id: requestId }, version)
