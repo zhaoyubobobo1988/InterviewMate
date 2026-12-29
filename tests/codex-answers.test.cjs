@@ -84,6 +84,7 @@ test('Codex 每题隔离，双路前文与 Markdown 随题发送，只透传回�
   const start = requests.find(request => request.method === 'thread/start').params;
   assert.equal(start.ephemeral, true);
   assert.equal(start.isolatedDynamicTools, true);
+  assert.deepEqual(start.dynamicTools, []);
   assert.deepEqual(start.environments, []);
   assert.equal(start.modelProvider, 'openai');
   assert.equal(start.model, selected.model);
@@ -102,6 +103,39 @@ test('Codex 每题隔离，双路前文与 Markdown 随题发送，只透传回�
   assert.deepEqual(events.map(e => e.type), ['start', 'delta', 'done']);
   assert.equal(events[1].delta, '向日葵');
   assert.equal(requests.at(-1).method, 'thread/unsubscribe');
+});
+
+test('检索试验只允许当前会话在提供的资料内查询一次，返回输入用量', async t => {
+  const { codex, child, send, requests, notify } = await setup(t);
+  const { buildSearch } = require('../scripts/knowledge-bench/search.cjs');
+  const lookup = buildSearch([
+    { id: 'F1-1', text: '无关的材料' },
+    { id: 'F2-1', text: '图书借阅系统交付了 7 个模块' },
+    { id: 'F3-1', text: '借阅管理' },
+  ]);
+  assert.deepEqual(lookup('不匹配'), []);
+  assert.equal(lookup('图书借阅系统')[0].id, 'F2-1');
+  const next = once(child, 'turn');
+  let usage;
+  const done = codex.answer(selected.model, '基于资料回答', '交付了几个模块？', () => {}, new AbortController().signal, {
+    search: query => lookup(query)[0].text, onUsage: data => { usage = data; },
+  });
+  const [{ threadId }] = await next;
+  const { dynamicTools } = requests.find(r => r.method === 'thread/start').params;
+  assert.deepEqual(dynamicTools.map(tool => tool.name), ['search_knowledge']);
+  const call = (id, thread, query) => {
+    send({ id, method: 'item/tool/call', params: { threadId: thread, tool: 'search_knowledge', arguments: { query } } });
+    return requests.at(-1);
+  };
+  assert.equal(call(70, 'unrelated', '图书').error.code, -32601);
+  assert.equal(call(71, threadId, '').error.code, -32602);
+  assert.equal(call(72, threadId, '借阅系统').result.contentItems[0].text, '图书借阅系统交付了 7 个模块');
+  assert.equal(call(73, threadId, '图书').error.code, -32601);
+  notify('thread/tokenUsage/updated', threadId, { tokenUsage: { total: { inputTokens: 111 } } });
+  notify('item/agentMessage/delta', threadId, { delta: '7 个' });
+  notify('turn/completed', threadId, { turn: { status: 'completed' } });
+  await done;
+  assert.equal(usage.inputTokens, 111);
 });
 
 test('并行 Codex 回答可单独停止，其他题继续，进程退出时不重发', async t => {

@@ -24,6 +24,8 @@
 
 从源码安装依赖和 Electron 后，先运行 `npm run model:install`，再运行 `npm run start:local`。使用 `npm run dist:local` 生成带模型的 Windows 目录包。下方已发布的安装包仍需连接服务端。
 
+另有独立的 [PDF 与 DOCX 知识库检索试验](scripts/knowledge-bench/README.md)，可比较全文发送、本地预检索和 Codex 自主检索的回答耗时。试验不改变客户端的导入格式。
+
 ## 下载与安装
 
 | 系统 | 处理器 | 下载 v1.0.3 | 安装方式 |
