@@ -1,6 +1,8 @@
 const fs = require('node:fs/promises');
+const path = require('node:path');
 const { saveConfig } = require('./core.cjs');
 const { readSseData } = require('./server-answers.cjs');
+const { CodexAnswers } = require('./codex-answers.cjs');
 
 const BAILIAN_MODEL = 'deepseek-v4.1-flash-1214';
 
@@ -44,13 +46,17 @@ function questionWithContext(materials, history, question, dialogue) {
 }
 
 class CloudAnswers {
-  constructor(file, storage, request = fetch) {
+  constructor(file, storage, request = fetch, codex = new CodexAnswers(path.join(path.dirname(file), 'codex-workspace'))) {
     this.file = file;
     this.storage = storage;
     this.request = request;
+    this.codex = codex;
   }
 
   status() {
+    if (this.profile?.provider === 'codex') {
+      return { enabled: true, provider: 'codex', service: '本机 Codex', model: this.profile.model, remembered: false };
+    }
     return {
       enabled: Boolean(this.profile), model: this.profile?.model ?? BAILIAN_MODEL,
       service: this.profile?.bailian ? '百炼' : 'DeepSeek', remembered: Boolean(this.remembered),
@@ -61,12 +67,25 @@ class CloudAnswers {
     let saved;
     try { saved = await fs.readFile(this.file, 'utf8'); }
     catch (error) { if (error.code === 'ENOENT') return; throw error; }
-    const data = await this.storage.decryptStringAsync(Buffer.from(JSON.parse(saved).encrypted, 'base64'));
+    const config = JSON.parse(saved);
+    if (config.provider === 'codex' && typeof config.model === 'string' && config.model) {
+      this.profile = { provider: 'codex', model: config.model };
+      return;
+    }
+    const data = await this.storage.decryptStringAsync(Buffer.from(config.encrypted, 'base64'));
     this.profile = cloudProfile(JSON.parse(data.result));
     this.remembered = true;
   }
 
   async configure(input) {
+    if (input?.provider === 'codex') {
+      await this.codex.select(input.model);
+      const profile = { provider: 'codex', model: input.model };
+      await saveConfig(this.file, profile);
+      this.profile = profile;
+      this.remembered = false;
+      return this.status();
+    }
     const profile = input === null ? undefined : cloudProfile(input);
     const remember = input?.remember === true;
     if (remember) {
@@ -80,6 +99,7 @@ class CloudAnswers {
     }
     this.profile = profile;
     this.remembered = remember;
+    this.codex.close();
     return this.status();
   }
 
@@ -103,6 +123,9 @@ class CloudAnswers {
     const content = count || history.length || dialogue ? questionWithContext(materials, history, question, dialogue) : question;
     onEvent({ type: 'start', model, styleName, ...(count && { materialCount: count }),
       ...(history.length && { historyCount: history.length }), ...(dialogue?.length && { dialogueCount: dialogue.length }) });
+    if (this.profile.provider === 'codex') {
+      return this.codex.answer(model, instructions, content, onEvent, signal);
+    }
     const response = await this.request(baseUrl + '/chat/completions', {
       method: 'POST', redirect: 'error', signal,
       headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json' },

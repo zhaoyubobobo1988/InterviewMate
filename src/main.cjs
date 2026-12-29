@@ -397,7 +397,8 @@ async function startStandalone() {
     app.isPackaged ? process.resourcesPath : workspaceData, app.isPackaged ? process.resourcesPath : root);
   cloud = new CloudAnswers(path.join(dataDirectory, 'cloud.local.json'), safeStorage);
   try { await cloud.restore(); }
-  catch { cloudWarning = '本机密钥读取失败，请在设置中重新配置云端回答'; }
+  catch { cloudWarning = '回答配置读取失败，请在设置中重新配置云端回答'; }
+  handle('cloud:codex-models', () => cloud.codex.listModels());
   handle('conversation:reset', enabled => {
     if (enabled && !cloud.status().enabled) throw new Error('请先在设置中启用云端回答');
     return business.resetConversation(enabled);
@@ -689,6 +690,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   });
   window.on('closed', () => {
     stopRequests();
+    cloud?.codex.close();
     localAsr?.worker.kill();
     window = undefined;
   });

@@ -1,0 +1,254 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const readline = require('node:readline');
+const { execFile, spawn } = require('node:child_process');
+const { promisify } = require('node:util');
+
+const DISCONNECTED = '本机 Codex 已断开，请检查 Codex 版本和配置，再刷新模型';
+const LOGIN_REQUIRED = '请先在本机 Codex 使用 ChatGPT 账号登录，再刷新模型';
+
+async function findCodex() {
+  if (process.platform !== 'win32') return 'codex';
+  const dirs = process.env.PATH.split(path.delimiter).filter(dir => path.isAbsolute(dir));
+  const exe = dirs.map(dir => path.join(dir, 'codex.exe')).find(file => fs.existsSync(file));
+  if (exe) return exe;
+
+  // Explorer-launched apps don't inherit the desktop Codex session's PATH.
+  const powershell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+  const { stdout } = await promisify(execFile)(powershell, [
+    '-NoProfile', '-NonInteractive', '-Command', '(Get-AppxPackage -Name OpenAI.Codex).InstallLocation',
+  ], { windowsHide: true, timeout: 8000 }).catch(() => ({ stdout: '' }));
+  if (stdout.trim()) {
+    const desktop = path.join(stdout.trim(), 'app/resources/codex.exe');
+    if (fs.existsSync(desktop)) return desktop;
+  }
+  // An npm installation exposes codex.cmd. Run the native binary without a shell.
+  for (const dir of dirs) {
+    if (!fs.existsSync(path.join(dir, 'codex.cmd'))) continue;
+    const [binary] = fs.globSync('node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/*/{bin,codex}/codex.exe', { cwd: dir });
+    if (binary) return path.join(dir, binary);
+  }
+  throw new Error('未找到本机 Codex，请安装或更新 Codex 桌面端或 CLI 后重试');
+}
+
+async function launch(cwd) {
+  const exe = await findCodex();
+  fs.mkdirSync(cwd, { recursive: true });
+  return spawn(exe, [
+    'app-server', '--listen', 'stdio://', '--forced-login-method', 'chatgpt',
+    ...['hooks', 'shell_tool', 'apps', 'memories', 'unified_exec', 'shell_snapshot', 'multi_agent']
+      .flatMap(feature => ['--disable', feature]),
+    '-c', 'web_search="disabled"', '-c', 'project_doc_max_bytes=0',
+  ], { cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+}
+
+// Share the stdio process, never the conversation. Route concurrent turns by thread ID.
+class CodexConnection {
+  constructor(child) {
+    this.child = child;
+    this.pending = new Map();
+    this.turns = new Map();
+    this.sequence = 0;
+    const disconnect = () => this.close();
+    child.once('error', disconnect);
+    child.once('exit', disconnect);
+    child.stdin.on('error', disconnect);
+    child.stdout.on('error', disconnect);
+    const lines = readline.createInterface({ input: child.stdout });
+    lines.on('error', disconnect);
+    lines.on('line', line => {
+      let message;
+      try { message = JSON.parse(line); }
+      catch { return this.close(new Error('本机 Codex 返回的数据格式错误')); }
+      if (!message || typeof message !== 'object') return this.close();
+      this.receive(message);
+    });
+  }
+
+  close(error = new Error(DISCONNECTED)) {
+    if (this.closed) return;
+    this.closed = true;
+    for (const entry of [...this.pending.values(), ...this.turns.values()]) entry.reject(error);
+    this.pending.clear();
+    this.turns.clear();
+    this.child.stdin.end();
+    const child = this.child;
+    setTimeout(() => { if (child.exitCode === null) child.kill(); }, 1000).unref();
+  }
+
+  send(message) {
+    if (!this.closed) this.child.stdin.write(JSON.stringify(message) + '\n');
+  }
+
+  async rpc(method, params) {
+    if (this.closed) throw new Error(DISCONNECTED);
+    const id = ++this.sequence;
+    const entry = Promise.withResolvers();
+    this.pending.set(id, { ...entry, method });
+    const timeout = setTimeout(() => this.close(new Error('本机 Codex 连接超时，请刷新模型')), 30000);
+    try {
+      this.send({ id, method, params });
+      return await entry.promise;
+    } finally {
+      clearTimeout(timeout);
+      this.pending.delete(id);
+    }
+  }
+
+  receive({ method, id, params, result, error }) {
+    if (!method) {
+      const entry = this.pending.get(id);
+      if (error) entry?.reject(new Error('Codex 请求失败（' + entry.method + '），请检查登录、额度和版本'));
+      else entry?.resolve(result);
+      return;
+    }
+    if (id != null) {
+      this.send({ id, error: { code: -32601, message: 'Interactive requests are disabled' } });
+      return;
+    }
+    const active = this.turns.get(params?.threadId);
+    if (!active) return;
+    if (method === 'item/started' && params.item?.type === 'agentMessage') {
+      active.commentary = params.item.phase === 'commentary';
+    }
+    if (method === 'item/agentMessage/delta' && !active.commentary && typeof params.delta === 'string' && params.delta) {
+      active.hasText ||= Boolean(params.delta.trim());
+      active.onEvent({ type: 'delta', delta: params.delta });
+    }
+    if (method === 'turn/completed') {
+      if (params.turn?.status !== 'completed') {
+        active.reject(new Error('Codex 回答未完成，请检查登录状态、可用额度和网络'));
+      } else if (!active.hasText) active.reject(new Error('Codex 未返回回答正文'));
+      else active.resolve();
+    }
+  }
+
+  async initialize() {
+    await this.rpc('initialize', {
+      clientInfo: { name: 'interviewmate', version: require('../package.json').version },
+      capabilities: { experimentalApi: true },
+    });
+    this.send({ method: 'initialized', params: {} });
+  }
+
+  async listModels() {
+    this.models = undefined;
+    const { account } = await this.rpc('account/read', { refreshToken: false });
+    if (account?.type !== 'chatgpt') throw new Error(LOGIN_REQUIRED);
+    const models = [];
+    let cursor;
+    do {
+      const page = await this.rpc('model/list', { modelProvider: 'openai', limit: 50, cursor });
+      for (const item of page.data) {
+        models.push({
+          model: item.model, isDefault: item.isDefault,
+          lowEffort: item.supportedReasoningEfforts.some(e => e.reasoningEffort === 'low'),
+        });
+      }
+      cursor = page.nextCursor;
+    } while (cursor);
+    if (!models.length) throw new Error('本机 Codex 没有可用模型，请检查账号');
+    this.models = models;
+    return models;
+  }
+
+  async answer({ model, lowEffort }, instructions, content, onEvent, signal) {
+    signal.throwIfAborted();
+    const started = await this.rpc('thread/start', {
+      model, modelProvider: 'openai', allowProviderModelFallback: false,
+      ephemeral: true, isolatedDynamicTools: true, dynamicTools: [], environments: [],
+      approvalPolicy: 'never', sandbox: 'read-only', personality: 'none',
+      baseInstructions: instructions,
+      developerInstructions: '只根据本题提供的文字作答。不要执行操作、调用工具或检索外部信息。直接输出可口述的面试回答。',
+    });
+    const threadId = started.thread.id;
+    const active = { ...Promise.withResolvers(), onEvent };
+    let turnId;
+    const stop = () => {
+      if (!turnId) return; // Check again when turn/start returns the ID.
+      this.rpc('turn/interrupt', { threadId, turnId }).catch(() => this.close());
+      active.reject(signal.reason);
+    };
+    const timeout = setTimeout(() => {
+      active.reject(new Error('Codex 回答超时，请稍后重试'));
+      stop();
+    }, 120000);
+    try {
+      signal.throwIfAborted();
+      if (started.model !== model || started.modelProvider !== 'openai') throw new Error('Codex 未使用所选模型，请刷新模型');
+      this.turns.set(threadId, active);
+      signal.addEventListener('abort', stop, { once: true });
+      const start = this.rpc('turn/start', {
+        threadId, input: [{ type: 'text', text: content, text_elements: [] }],
+        ...(lowEffort && { effort: 'low' }), summary: 'none',
+      }).then(({ turn }) => {
+        turnId = turn.id;
+        if (signal.aborted) stop();
+      });
+      await Promise.all([start, active.promise]);
+      signal.throwIfAborted();
+      onEvent({ type: 'done' });
+    } finally {
+      clearTimeout(timeout);
+      signal.removeEventListener('abort', stop);
+      this.turns.delete(threadId);
+      if (!this.closed) this.rpc('thread/unsubscribe', { threadId }).catch(() => this.close());
+    }
+  }
+}
+
+class CodexAnswers {
+  constructor(cwd, start = launch) {
+    this.cwd = cwd;
+    this.start = start;
+  }
+
+  async connect() {
+    const connection = new CodexConnection(await this.start(this.cwd));
+    try {
+      await connection.initialize();
+      return connection;
+    } catch (error) {
+      connection.close();
+      throw error;
+    }
+  }
+
+  async connection() {
+    if (!this.opening) {
+      this.opening = this.connect().catch(error => {
+        this.opening = undefined;
+        throw error;
+      });
+    }
+    const connection = await this.opening;
+    if (!connection.closed) return connection;
+    this.opening = undefined;
+    return this.connection();
+  }
+
+  async listModels() {
+    const connection = await this.connection();
+    return (await connection.listModels()).map(({ model, isDefault }) => ({ model, isDefault }));
+  }
+
+  async select(model) {
+    const connection = await this.connection();
+    const models = connection.models ?? await connection.listModels();
+    const selected = models.find(item => item.model === model);
+    if (!selected) throw new Error('请选择本机 Codex 列表中的可用模型');
+    return { connection, selected };
+  }
+
+  async answer(model, instructions, content, onEvent, signal) {
+    const { connection, selected } = await this.select(model);
+    return connection.answer(selected, instructions, content, onEvent, signal);
+  }
+
+  close() {
+    this.opening?.then(connection => connection.close(), () => {});
+    this.opening = undefined;
+  }
+}
+
+module.exports = { CodexAnswers };

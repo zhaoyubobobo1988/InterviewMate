@@ -16,7 +16,9 @@
 
 ## 本机版 · Windows x64
 
-本分支提供免登录的[本机版](docs/standalone-client.md)。Qwen3-ASR-0.6B 在本机用 CPU 识别语音，无需部署 InterviewMate 服务端。可用自己的百炼 API Key 调用 DeepSeek。在回答工作区开启“连续对话”，可带上本场近期问答继续追问。个人知识库支持导入 Markdown 文件或直接粘贴文字。开启后，每次提问都会附上已保存的全部 Markdown 原文。可从[个人资料模板](docs/个人资料模板.md)开始。
+本分支的[本机版](docs/standalone-client.md)无需 InterviewMate 账号或服务端。Qwen3-ASR-0.6B 在本机用 CPU 识别语音。需要 AI 回答时，在“设置 → 云端回答”选择已通过 ChatGPT 登录的本机 Codex，或使用百炼、DeepSeek 的 API Key。两种回答方式都需要联网。
+
+双路面试中按 G 开始录面试官的系统声音，再按 G 提交。开启连续对话后，麦克风里的候选人发言只作为追问的上下文。个人知识库支持导入 Markdown 文件或直接粘贴文字。开启随题发送后，每次提问都会附上已保存的全部 Markdown 原文。可从[个人资料模板](docs/个人资料模板.md)开始。
 
 从源码安装依赖和 Electron 后，先运行 `npm run model:install`，再运行 `npm run start:local`。使用 `npm run dist:local` 生成带模型的 Windows 目录包。下方已发布的安装包仍需连接服务端。
 

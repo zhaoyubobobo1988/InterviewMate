@@ -258,13 +258,24 @@
             <span id="cloud-status" class="status-pill" role="status">仅本机转写</span>
           </div>
           <p class="field-note">提问会发送本题文字、回答风格和语言要求。开启知识库后还会发送全部资料正文。连续对话会附上本场近期问答，双路面试会包含麦克风转写的候选人发言。录音和其他场次的记录留在本机。</p>
-          <div class="cloud-fields">
+          <div class="cloud-source">
+            <label>回答方式
+              <select id="cloud-provider">
+                <option value="api">百炼 / DeepSeek · API Key</option>
+                <option value="codex">本机 Codex · ChatGPT 登录</option>
+              </select>
+            </label>
+            <label id="codex-selection" hidden>Codex 模型<select id="codex-model" required disabled></select></label>
+            <button id="codex-refresh" class="button secondary" type="button" hidden>刷新模型</button>
+          </div>
+          <p id="codex-note" class="field-note" hidden>使用本机 Codex 的 ChatGPT 登录，无需填写 API Key。文字会发给 OpenAI，需联网并使用账号额度。启用后只保存模型选择，会替换原有的 API 配置。</p>
+          <fieldset class="cloud-fields" id="api-fields">
             <label>OpenAI 兼容地址<input type="url" id="cloud-url" required maxlength="500" autocomplete="off" spellcheck="false" placeholder="百炼北京业务空间地址或 DeepSeek 官方地址"></label>
             <label>模型 ID<input id="cloud-model" required maxlength="90" autocomplete="off" spellcheck="false"></label>
             <label>API Key<input id="cloud-key" type="password" required maxlength="2048" autocomplete="off" spellcheck="false" placeholder="输入对应服务的密钥"></label>
-          </div>
+          </fieldset>
           <div class="cloud-controls">
-            <label><input type="checkbox" id="cloud-remember">在此电脑上加密记住密钥</label>
+            <label id="cloud-remember-label"><input type="checkbox" id="cloud-remember">在此电脑上加密记住密钥</label>
             <button class="button quiet" type="button" id="cloud-clear" hidden>关闭并清除密钥</button>
             <button class="button primary" id="cloud-save" type="submit">启用云端回答</button>
           </div>

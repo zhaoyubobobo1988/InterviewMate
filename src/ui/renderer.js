@@ -1,6 +1,7 @@
 const $ = id => document.getElementById(id);
 const standalone = window.location?.search === '?standalone';
 let cloudEnabled = false;
+let activeService;
 let conversationId;
 let autoAskRevision = 0;
 if (standalone) {
@@ -1242,13 +1243,13 @@ $('audio-file').onchange = async event => {
 };
 function openCloudSettings() {
   showView('settings');
-  $('cloud-url').focus();
+  $('cloud-provider').focus();
   void refreshMicrophones();
 }
 
 function updateCloudAction() {
   $('cloud-action').textContent = !cloudEnabled ? '仅本机转写 · 设置云端回答'
-    : $('auto-ask').checked ? '云端回答 · 自动提问' : '云端回答 · 手动提问';
+    : activeService + ($('auto-ask').checked ? ' · 自动提问' : ' · 手动提问');
   $('cloud-action').classList.toggle('enabled', cloudEnabled);
 }
 
@@ -1274,20 +1275,62 @@ async function resetConversation(enabled) {
   }
 }
 
+const apiHint = '百炼地址以 /compatible-mode/v1 结尾。仅转写时无需填写。';
+
+function showCloudProvider() {
+  const codex = $('cloud-provider').value === 'codex';
+  $('api-fields').disabled = $('api-fields').hidden = $('cloud-remember-label').hidden = codex;
+  $('codex-selection').hidden = $('codex-refresh').hidden = $('codex-note').hidden = !codex;
+  $('codex-model').disabled = !codex;
+  $('cloud-save').disabled = codex && !$('codex-model').value;
+  $('cloud-key').value = '';
+}
+
+async function refreshCodexModels() {
+  const picker = $('codex-model');
+  const previous = picker.value;
+  picker.replaceChildren(new Option('正在检测…', ''));
+  $('codex-refresh').disabled = $('cloud-provider').disabled = $('cloud-save').disabled = $('cloud-clear').disabled = true;
+  $('cloud-message').textContent = '正在检查本机 Codex 的 ChatGPT 登录和可用模型…';
+  try {
+    const models = await window.workbench.listCodexModels();
+    picker.replaceChildren(...models.map(({ model, isDefault }) => new Option(model + (isDefault ? '（默认）' : ''), model)));
+    picker.value = models.find(item => item.model === previous)?.model ?? models.find(item => item.isDefault)?.model ?? models[0].model;
+    $('cloud-message').textContent = '已通过 ChatGPT 登录。选择模型后保存即可使用。';
+  } catch (error) {
+    picker.replaceChildren(new Option('暂无可用模型', ''));
+    $('cloud-message').textContent = error.message;
+  } finally {
+    $('codex-refresh').disabled = $('cloud-provider').disabled = $('cloud-clear').disabled = false;
+    $('cloud-save').disabled = !picker.value;
+  }
+}
+
 function renderCloud(status, warning) {
   autoAskRevision++;
   cloudEnabled = status.enabled;
+  activeService = status.service;
   renderConversation();
   window.MaterialsUI.setCloud(cloudEnabled);
   $('cloud-status').textContent = cloudEnabled ? status.service + ' · ' + status.model : '仅本机转写';
-  $('cloud-key').value = $('cloud-url').value = '';
-  $('cloud-model').value = status.model;
+  const codex = status.provider === 'codex';
+  $('cloud-provider').value = codex ? 'codex' : 'api';
+  $('cloud-url').value = '';
+  if (codex) {
+    if (!$('codex-model').options.length) $('codex-model').add(new Option(status.model, status.model));
+    $('codex-model').value = status.model;
+  } else {
+    $('cloud-model').value = status.model;
+    $('codex-model').replaceChildren();
+  }
+  showCloudProvider();
   $('cloud-remember').checked = status.remembered;
   $('cloud-clear').hidden = !cloudEnabled && !warning;
+  $('cloud-clear').textContent = codex ? '关闭并清除配置' : '关闭并清除密钥';
   $('cloud-save').textContent = cloudEnabled ? '更换配置' : '启用云端回答';
-  $('cloud-message').textContent = warning || (cloudEnabled
+  $('cloud-message').textContent = warning || (codex ? '已保存模型选择，提问时使用本机 Codex。可刷新查看当前账号的模型。' : cloudEnabled
     ? (status.remembered ? '密钥已在本机加密保存。' : '配置仅本次运行有效。') + '下次提问时使用该配置。'
-    : '百炼地址以 /compatible-mode/v1 结尾。仅转写时无需填写。');
+    : apiHint);
   $('auto-ask').disabled = !cloudEnabled;
   $('auto-ask').checked = false;
   const hint = $('answer-empty')?.querySelector('p');
@@ -1296,17 +1339,17 @@ function renderCloud(status, warning) {
 }
 
 async function configureCloud(value) {
-  $('cloud-save').disabled = $('cloud-clear').disabled = true;
+  $('cloud-save').disabled = $('cloud-clear').disabled = $('cloud-provider').disabled = $('codex-refresh').disabled = true;
   $('cloud-key').value = '';
   try {
     const status = await window.workbench.configureCloud(value);
     $('stop-answer').onclick();
     renderCloud(status);
-    toast(status.enabled ? '云端回答已配置，可返回工作台提问' : '已清除密钥，当前仅本机转写');
+    toast(status.enabled ? status.service + ' 已配置，可返回工作台提问' : '已清除回答配置，当前仅本机转写');
   } catch (error) {
     $('cloud-message').textContent = error.message;
   } finally {
-    $('cloud-save').disabled = $('cloud-clear').disabled = false;
+    $('cloud-save').disabled = $('cloud-clear').disabled = $('cloud-provider').disabled = $('codex-refresh').disabled = false;
   }
 }
 
@@ -1314,9 +1357,18 @@ if (standalone) {
   $('conversation-enabled').onchange = () => resetConversation($('conversation-enabled').checked);
   $('conversation-clear').onclick = () => resetConversation(true);
   $('cloud-action').onclick = openCloudSettings;
+  $('cloud-provider').onchange = () => {
+    showCloudProvider();
+    if ($('cloud-provider').value === 'codex') return refreshCodexModels();
+    $('cloud-message').textContent = apiHint;
+  };
+  $('codex-refresh').onclick = refreshCodexModels;
   $('cloud-clear').onclick = () => configureCloud(null);
   $('cloud-form').onsubmit = event => {
     event.preventDefault();
+    if ($('cloud-provider').value === 'codex') {
+      return configureCloud({ provider: 'codex', model: $('codex-model').value });
+    }
     return configureCloud({
       baseUrl: $('cloud-url').value.trim(), apiKey: $('cloud-key').value.trim(),
       model: $('cloud-model').value.trim(), remember: $('cloud-remember').checked,
