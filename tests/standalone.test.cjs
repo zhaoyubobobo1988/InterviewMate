@@ -8,7 +8,7 @@ const JSZip = require('jszip');
 const { SAMPLE_RATE, pcmToWav } = require('../src/core.cjs');
 const { audioChunks, checkHotwords, recognize } = require('../src/local-asr.cjs');
 const { cloudProfile, CloudAnswers } = require('../src/cloud-answers.cjs');
-const { LocalSession } = require('../src/local-session.cjs');
+const { LocalSession, isInterviewQuestion } = require('../src/local-session.cjs');
 const { LocalMaterials, MARKDOWN_EXTENSIONS } = require('../src/local-materials.cjs');
 const { LOCAL_PROFILE, InterviewRecords } = require('../src/interview-records.cjs');
 
@@ -282,6 +282,39 @@ test('随题发送本场前文只用一次请求，资料和当前问题保持�
   library.enable(false);
   turn.finish('来自知识库的回答');
   assert.deepEqual(session.beginTurn(id, '3', '后续问题').history, []);
+});
+
+test('面试官发言在本机判断提问，包含无问号的要求、短追问和英语', () => {
+  const prompts = [
+    '请简单介绍一下你自己。', '麻烦举个例子', '嗯，好的。为什么这样选？',
+    '如果服务器宕机了，你会如何恢复数据', '它的缺点呢。', '那延迟是多少', '再展开说说',
+    '请简要做一个项目介绍', '请你具体描述这段实习经历。', 'Can you explain the trade-off', 'Tell me about a difficult project.',
+    '刚才那个项目，你个人负责的是哪两个功能，请只说功能名称。', '最终选了哪套方案。',
+  ];
+  const remarks = [
+    '', '嗯，好的，明白了。', '我还有一个问题。', '那我想问一下。', '我先介绍一下我们团队。',
+    '你好，现在能听到我的声音吗？', '请稍等一下，我做个记录。', '我们团队做的是订单系统。',
+    '如果两个用户同时抢最后一件商品。', '你刚才说到缓存。', '今天先聊到这里，谢谢！',
+    '现在能听清楚吗？', 'Can you see my screen?', '请你打开摄像头。', '麻烦你稍微等我一下。',
+    '这个接口哪怕在高峰期也必须可用。',
+  ];
+  for (const text of prompts) assert.equal(isInterviewQuestion(text), true, text);
+  for (const text of remarks) assert.equal(isInterviewQuestion(text), false, text);
+});
+
+test('双路短会话保留超过八段的真实前文，长会话只限制随题发送的内容', () => {
+  const session = new LocalSession();
+  const scope = session.resetConversation(true);
+  for (let i = 0; i < 12; i++) session.recordSpeech(String(i), i % 2 ? 'candidate' : 'interviewer', '第' + i + '段', scope);
+  session.recordSpeech('follow', 'interviewer', '那为什么？', scope);
+  session.recordSpeech('long', 'candidate', '甲'.repeat(4500) + '结尾', scope);
+  session.recordSpeech('last', 'interviewer', '再举个例子。', scope);
+  const recent = session.dialogueBefore(scope, 'last');
+  assert.deepEqual(recent, [{ speaker: 'candidate', text: '甲'.repeat(3998) + '结尾' }]);
+  const earlier = session.dialogueBefore(scope, 'follow');
+  assert.equal(earlier.length, 12);
+  assert.equal(earlier[0].text, '第0段');
+  assert.equal(earlier.at(-1).text, '第11段');
 });
 
 test('双路仅发送本题之前的真实对话，合并候选人分句，清空和换场后不再发送', async t => {

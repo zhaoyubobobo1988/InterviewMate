@@ -19,6 +19,7 @@ async function workspace(workbench = {}, standalone = false) {
       setAttribute(name, value) { this.attributes[name] = value; },
       classList: { add() {}, remove() {}, toggle() {} },
       get firstElementChild() { return this.children[0]; },
+      getBoundingClientRect() { return { top: 0 }; },
       set id(value) { this._id = value; elements.set(value, this); },
       get id() { return this._id; },
       append(...children) { this.children.push(...children); },
@@ -193,6 +194,8 @@ test('本机按 G 开场并跨停顿收集，再按 G 停止并整段提问，�
   const run = code => vm.runInContext(code, context);
   run("config = {practice:{threshold:0.015, silenceMs:500, answerSkill:'test'}}; answerSkills=[{id:'test', name:'测试'}];" +
     "workspaceServices={asr:true}; showBusiness({local:true}); cloudEnabled=true; $('auto-ask').checked=true");
+  elements.get('source').value = 'microphone';
+  await elements.get('source').onchange();
   assert.equal(await pressG(context), true);
   assert.equal(starts, 1);
   assert.equal(elements.get('long-audio').attributes['aria-pressed'], 'true');
@@ -221,6 +224,8 @@ test('自动采音中按 G 保留当前语音，停止后可用原采音按钮�
   }, true);
   const run = code => vm.runInContext(code, context);
   run("config={practice:{threshold:0.015,silenceMs:500}}; workspaceServices={asr:true}; showBusiness({local:true,interview:{interview_session_id:'a'}})");
+  elements.get('source').value = 'microphone';
+  await elements.get('source').onchange();
   await elements.get('capture').onclick();
   run('for (let i=0; i<3; i++) capture.segmenter.push(new Int16Array(1600), 0.1)');
   await pressG(context);
@@ -232,6 +237,80 @@ test('自动采音中按 G 保留当前语音，停止后可用原采音按钮�
   await elements.get('capture').onclick();
   assert.equal(run('capture.segmenter.longAudioMode'), false);
   await elements.get('capture').onclick();
+});
+
+test('全自动双路不需 G，合并短停顿，保留非提问发言，只有面试官问题触发回答', async () => {
+  const heard = [], asked = [];
+  const responses = [
+    { text: '我先介绍面试流程。', isQuestion: false },
+    { text: '你刚说到库存，怎么避免超卖？', isQuestion: true },
+    { text: '我使用乐观锁，你听得见吗？', inDialogue: true },
+    { text: '它的缺点呢？', isQuestion: true },
+  ];
+  const { context, elements } = await workspace({
+    async startInterview() { return { local: true, interview: { interview_session_id: 'auto' } }; },
+    async resetConversation(enabled) { return enabled ? 'conversation' : undefined; },
+    async transcribe(_pcm, { speaker, conversationId }) {
+      heard.push([speaker, conversationId]);
+      return { ...responses[heard.length - 1], elapsedMs: 123 };
+    },
+    async ask(text) { asked.push(text); },
+  }, true);
+  const run = code => vm.runInContext(code, context);
+  run("config={practice:{threshold:0.015,silenceMs:500,answerSkill:'test'}}; answerSkills=[{id:'test',name:'测试'}];" +
+    "workspaceServices={asr:true}; showBusiness({local:true}); cloudEnabled=true; $('auto-ask').checked=true");
+  assert.equal(elements.get('source').value, 'dual-auto');
+  await elements.get('auto-ask').onchange();
+  await elements.get('capture').onclick();
+  const [system, mic] = run('captureInputs');
+  assert.ok(system.recording && mic.recording);
+  assert.equal(await pressG(context), false);
+  const speak = (input, pause = 12) => {
+    for (let i = 0; i < 6 + pause; i++) input.segmenter.push(new Int16Array(1600), i < 6 ? 0.1 : 0);
+  };
+  speak(system);
+  speak(system, 10);
+  assert.equal(system.segmenter.frames.length, 16);
+  speak(system, 8);
+  speak(system);
+  speak(mic);
+  speak(system);
+  await Promise.all(run('transcriptionQueues.values()'));
+  assert.deepEqual(heard, ['interviewer','interviewer','candidate','interviewer'].map(s => [s, 'conversation']));
+  assert.deepEqual(asked, [responses[1].text, responses[3].text]);
+  const [latest, candidate, first, intro] = elements.get('segments').children;
+  assert.equal(latest.children.at(-1).children[1].attributes['aria-current'], 'true');
+  assert.equal(first.children.at(-1).children[1].attributes['aria-current'], 'false');
+  assert.equal(candidate.children.at(-1).children[1].hidden, true);
+  assert.match(intro.children.at(-1).children[0].textContent, /未自动提问/);
+  assert.equal(intro.children.at(-1).children[1].hidden, false);
+  await elements.get('capture').onclick();
+  assert.ok(mic.stopping && system.stopping);
+});
+
+test('双路明确关闭连续对话后，切换自动回答或 G 手动模式不会重新开启麦克风上下文', async () => {
+  const changes = [];
+  const { context, elements } = await workspace({
+    async resetConversation(enabled) {
+      changes.push(enabled);
+      return enabled ? 'active' : undefined;
+    },
+  }, true);
+  vm.runInContext("config={practice:{}}; cloudEnabled=true; renderConversation()", context);
+  const automatic = elements.get('auto-ask'), conversation = elements.get('conversation-enabled');
+  automatic.checked = true;
+  await automatic.onchange();
+  assert.equal(conversation.checked, true);
+  conversation.checked = false;
+  await conversation.onchange();
+  automatic.checked = false;
+  await automatic.onchange();
+  automatic.checked = true;
+  await automatic.onchange();
+  elements.get('source').value = 'dual';
+  await elements.get('source').onchange();
+  assert.deepEqual(changes, [true, false]);
+  assert.equal(vm.runInContext('questionOptions().conversationId', context), undefined);
 });
 
 test('本机双路 G 只切换面试官，候选人持续转写且无提问入口，排队的发言先于追问处理', async () => {

@@ -387,6 +387,7 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent); }
 .transcript-actions .text-button { min-height: 24px; }
 .failed .item-status, .failed .answer-meta { color: #af5850; }
 .answer-item { padding: 23px 25px; border-bottom: 1px solid #eee9df; }
+.answer-item.auto-question:last-child { min-height: 100%; }
 .answer-tag { font-size: 10px; color: #ac805f; margin-bottom: 9px; display: block; }
 .answer-item h3 { font-size: 14px; margin-bottom: 16px; overflow-wrap: anywhere; }
 .answer-body { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 2; color: #5c5142; }

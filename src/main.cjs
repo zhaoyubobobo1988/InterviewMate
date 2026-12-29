@@ -13,7 +13,7 @@ const { ServerAnswers } = require('./server-answers.cjs');
 const { BusinessSession } = require('./business-session.cjs');
 const { createCampusConnection, loadCampusConnection } = require('./campus-connection.cjs');
 const { InterviewRecords, LOCAL_PROFILE } = require('./interview-records.cjs');
-const { LocalSession } = require('./local-session.cjs');
+const { LocalSession, isInterviewQuestion } = require('./local-session.cjs');
 const { LocalMaterials, MARKDOWN_EXTENSIONS } = require('./local-materials.cjs');
 const { CloudAnswers } = require('./cloud-answers.cjs');
 const { AsrProcess } = require('./asr-process.cjs');
@@ -563,7 +563,10 @@ if (primaryInstance) app.whenReady().then(async () => {
         id: input.id, transcript: result.text, asrLanguage: language,
         ...(speaker && { presentation: { speaker } }),
       }));
-      return { text: result.text, language, requestId: result.request_id, elapsedMs: Math.round(performance.now() - start), inDialogue };
+      return {
+        text: result.text, language, requestId: result.request_id, elapsedMs: Math.round(performance.now() - start), inDialogue,
+        ...(speaker === 'interviewer' && { isQuestion: isInterviewQuestion(result.text) }),
+      };
     } finally { asrControllers.delete(controller); }
   });
   handle('answer:start', input => {

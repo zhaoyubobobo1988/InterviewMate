@@ -11,13 +11,13 @@ class SpeechSegmenter {
     if (!this.frames.length) { this.frames = this.preRoll; this.preRoll = []; }
     this.frames.push(pcm);
     if (speech) { this.voiced++; this.silence = 0; } else this.silence += 100;
-    if (!this.longAudioMode && (this.silence >= this.options.silenceMs || this.frames.length >= 280)) this.flush();
+    if (!this.longAudioMode && (this.silence >= this.options.silenceMs || this.frames.length >= (this.options.maxFrames ?? 280))) this.flush();
   }
   flush() {
     if (this.frames.length && this.voiced >= 2) {
       const result = new Int16Array(this.frames.length * 1600);
       this.frames.forEach((frame, index) => result.set(frame, index * 1600));
-      this.onSegment(result.buffer);
+      this.onSegment(result.buffer, this.silence);
     }
     this.frames = []; this.voiced = 0; this.silence = 0; this.preRoll = [];
   }
