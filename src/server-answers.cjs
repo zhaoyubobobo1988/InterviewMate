@@ -9,21 +9,13 @@ async function checked(response) {
   throw error;
 }
 
-async function readEvents(response, onEvent) {
+async function readSseData(response, onData) {
   if (!response.headers.get('content-type')?.includes('text/event-stream')) throw new Error('回答服务未返回 SSE 流');
   const decoder = new TextDecoder();
   let buffer = '';
   function event(block) {
     const data = block.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
-    if (!data) return;
-    const value = JSON.parse(data);
-    if (value.type === 'error') {
-      const error = new Error(value.message || '服务端回答失败');
-      error.code = value.code;
-      throw error;
-    }
-    onEvent(value);
-    return value.type === 'done';
+    if (data) return onData(data);
   }
   const reader = response.body.getReader();
   try {
@@ -54,6 +46,19 @@ async function readEvents(response, onEvent) {
   }
 }
 
+function readEvents(response, onEvent) {
+  return readSseData(response, data => {
+    const value = JSON.parse(data);
+    if (value.type === 'error') {
+      const error = new Error(value.message || '服务端回答失败');
+      error.code = value.code;
+      throw error;
+    }
+    onEvent(value);
+    return value.type === 'done';
+  });
+}
+
 class ServerAnswers {
   constructor(fetchService = fetch) {
     this.fetchService = fetchService;
@@ -81,4 +86,4 @@ class ServerAnswers {
   }
 }
 
-module.exports = { ServerAnswers, readEvents };
+module.exports = { ServerAnswers, readEvents, readSseData };

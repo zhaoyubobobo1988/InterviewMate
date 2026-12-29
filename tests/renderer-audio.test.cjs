@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 const { randomUUID } = require('node:crypto');
 
-async function workspace(workbench = {}) {
+async function workspace(workbench = {}, standalone = false) {
   const elements = new Map();
   const scheduledIntervals = [];
   function element(tagName = '') {
@@ -29,7 +29,9 @@ async function workspace(workbench = {}) {
     };
   }
   const context = {
-    window: { workbench: { onAnswer() {}, onBusinessState() {}, onRecordWarning() {}, restoreAccount: () => new Promise(() => {}),
+    window: { location: { search: standalone ? '?standalone' : '' }, workbench: {
+      onAnswer() {}, onBusinessState() {}, onRecordWarning() {}, restoreAccount: () => new Promise(() => {}),
+      getConfig: () => new Promise(() => {}),
       listLedger: async () => ({ entries: [] }), ...workbench } },
     document: {
       getElementById(id) { if (!elements.has(id)) elements.set(id, element()); return elements.get(id); },
@@ -40,6 +42,7 @@ async function workspace(workbench = {}) {
   };
   vm.createContext(context);
   vm.runInContext(await fs.readFile(path.join(__dirname, '../src/ui/knowledge.js'), 'utf8'), context);
+  vm.runInContext(await fs.readFile(path.join(__dirname, '../src/ui/materials.js'), 'utf8'), context);
   vm.runInContext(await fs.readFile(path.join(__dirname, '../src/ui/audio.js'), 'utf8'), context);
   // 使用真实收集/停止逻辑，只替换测试环境没有的硬件音源。
   context.window.AudioCapture = class extends context.window.AudioCapture { async start() {} };
@@ -165,6 +168,140 @@ test('工作台按钮独立于自动提问：预先开启、采音中提交、�
   assert.equal(elements.get('long-audio').attributes['aria-pressed'], 'false');
   assert.equal(elements.get('capture-label').textContent, '继续采音');
   assert.equal(elements.get('segmentation-mode').textContent, '按停顿分句');
+});
+
+async function pressG(context, overrides = {}) {
+  let handled = false;
+  await context.window.onkeydown({
+    key: 'g', code: 'KeyG', target: context.document.getElementById('workspace'),
+    preventDefault() { handled = true; }, ...overrides,
+  });
+  return handled;
+}
+
+test('本机按 G 开场并跨停顿收集，再按 G 停止并整段提问，下一段复用本场', async () => {
+  const submitted = [], questions = [];
+  let starts = 0;
+  const { context, elements } = await workspace({
+    async startInterview() {
+      starts++;
+      return { local: true, interview: { interview_session_id: 'scene' } };
+    },
+    async transcribe(pcm) { submitted.push(pcm.byteLength); return { text: '完整问题', elapsedMs: 1 }; },
+    async ask(text) { questions.push(text); },
+  }, true);
+  const run = code => vm.runInContext(code, context);
+  run("config = {practice:{threshold:0.015, silenceMs:500, answerSkill:'test'}}; answerSkills=[{id:'test', name:'测试'}];" +
+    "workspaceServices={asr:true}; showBusiness({local:true}); cloudEnabled=true; $('auto-ask').checked=true");
+  assert.equal(await pressG(context), true);
+  assert.equal(starts, 1);
+  assert.equal(elements.get('long-audio').attributes['aria-pressed'], 'true');
+  assert.equal(await pressG(context, { repeat: true }), false);
+  run('for (let i=0; i<350; i++) capture.segmenter.push(new Int16Array(1600), i%100<4 ? 0.1 : 0)');
+  assert.equal(elements.has('segment-count'), false);
+  assert.equal(await pressG(context, { key: 'G' }), true);
+  await Promise.all(run('transcriptionQueues.values()'));
+  assert.deepEqual(submitted, [350 * 3200]);
+  assert.deepEqual(questions, ['完整问题']);
+  assert.equal(run('captureBusy'), false);
+  assert.equal(elements.get('capture-label').textContent, '继续采音');
+  assert.equal(elements.get('long-audio').attributes['aria-pressed'], 'false');
+  await pressG(context);
+  assert.equal(starts, 1);
+  assert.equal(run('capture.segmenter.longAudioMode'), true);
+  await elements.get('long-audio').onclick();
+  assert.equal(run('captureBusy'), false);
+  assert.equal(submitted.length, 1, '空录音不提交');
+});
+
+test('自动采音中按 G 保留当前语音，停止后可用原采音按钮恢复按停顿分句', async () => {
+  const submitted = [];
+  const { context, elements } = await workspace({
+    async transcribe(pcm) { submitted.push(pcm.byteLength); return { text: '', elapsedMs: 1 }; },
+  }, true);
+  const run = code => vm.runInContext(code, context);
+  run("config={practice:{threshold:0.015,silenceMs:500}}; workspaceServices={asr:true}; showBusiness({local:true,interview:{interview_session_id:'a'}})");
+  await elements.get('capture').onclick();
+  run('for (let i=0; i<3; i++) capture.segmenter.push(new Int16Array(1600), 0.1)');
+  await pressG(context);
+  run('for (let i=0; i<12; i++) capture.segmenter.push(new Int16Array(1600), i<9 ? 0 : 0.1)');
+  assert.equal(elements.has('segment-count'), false);
+  await pressG(context);
+  await Promise.all(run('transcriptionQueues.values()'));
+  assert.deepEqual(submitted, [15 * 3200]);
+  await elements.get('capture').onclick();
+  assert.equal(run('capture.segmenter.longAudioMode'), false);
+  await elements.get('capture').onclick();
+});
+
+test('本机双路 G 只切换面试官，候选人持续转写且无提问入口，排队的发言先于追问处理', async () => {
+  const heard = [], asked = [];
+  const ready = Promise.withResolvers();
+  const { context, elements } = await workspace({
+    async startInterview() { return { local: true, interview: { interview_session_id: 'dual' } }; },
+    async resetConversation(enabled) { return enabled ? 'dual-chat' : undefined; },
+    async transcribe(_pcm, { speaker, conversationId }) {
+      heard.push([speaker, conversationId]);
+      if (heard.length === 1) await ready.promise;
+      return { text: speaker === 'candidate' ? '我选甲，可以吗？' : '为什么选它？', inDialogue: true };
+    },
+    async ask(text) { asked.push(text); },
+  }, true);
+  const run = code => vm.runInContext(code, context);
+  run("config={practice:{threshold:0.015,silenceMs:500,answerSkill:'test'}}; answerSkills=[{id:'test',name:'测试'}];" +
+    "workspaceServices={asr:true}; showBusiness({local:true}); cloudEnabled=true; $('auto-ask').checked=true; $('source').value='dual'");
+  await elements.get('source').onchange();
+  await elements.get('capture').onclick();
+  const [system, mic] = run('captureInputs');
+  assert.equal(system.recording, false);
+  assert.equal(mic.recording, true);
+  const speak = input => {
+    for (let i = 0; i < 10; i++) input.segmenter.push(new Int16Array(1600), i < 4 ? 0.1 : 0);
+  };
+  speak(mic);
+  await pressG(context);
+  assert.equal(system.recording, true);
+  assert.equal(system.segmenter.longAudioMode, true);
+  assert.equal(mic.segmenter.longAudioMode, false);
+  speak(mic);
+  speak(system);
+  assert.equal(system.segmenter.frames.length, 10);
+  await pressG(context);
+  assert.equal(system.recording, false);
+  assert.equal(mic.recording, true);
+  assert.equal(run('captureInputs[1]'), mic);
+  assert.equal(asked.length, 0);
+  ready.resolve();
+  await Promise.all(run('transcriptionQueues.values()'));
+  assert.deepEqual(heard, [['candidate','dual-chat'],['candidate','dual-chat'],['interviewer','dual-chat']]);
+  assert.deepEqual(asked, ['为什么选它？']);
+  const [question, candidate] = elements.get('segments').children;
+  assert.match(question.children[0].textContent, /面试官/);
+  assert.match(candidate.children[0].textContent, /候选人/);
+  assert.equal(candidate.children.at(-1).children[1].hidden, true);
+  assert.equal(candidate.children.at(-1).children[1].onclick, undefined);
+  await pressG(context);
+  speak(system);
+  system.onEnd('long-audio-limit');
+  assert.equal(system.recording, false);
+  assert.equal(mic.recording, true);
+  assert.equal(run('captureBusy'), true);
+  await elements.get('capture').onclick();
+  assert.ok(mic.stopping && system.stopping);
+});
+
+test('G 仅在本机工作台可录音时生效，输入、组合键及长按不触发', async () => {
+  const { context, elements } = await workspace({}, true);
+  assert.equal(await pressG(context), false, '服务尚未就绪');
+  vm.runInContext('workspaceServices={asr:true}; showBusiness({local:true})', context);
+  for (const overrides of [
+    { code: 'KeyH', key: 'h' }, { repeat: true }, { isComposing: true }, { defaultPrevented: true },
+    { altKey: true }, { ctrlKey: true }, { metaKey: true }, { shiftKey: true },
+    { target: { isContentEditable: true } }, { target: { matches: () => true } },
+  ]) assert.equal(await pressG(context, overrides), false);
+  elements.get('workspace').hidden = true;
+  assert.equal(await pressG(context), false);
+  assert.equal((await workspace()).context.window.onkeydown, undefined);
 });
 
 test('额度圆环按完整流水中的累计扣时显示剩余比例', async () => {
@@ -482,6 +619,103 @@ test('手动提问把外语陈述的中文意思配回原话，中文或关闭�
     assert.equal(el.hidden, id !== 'enabled');
     assert.equal(el.children.join(''), id === 'enabled' ? '假设你正在申请一份新工作。' : '');
   }
+});
+
+test('本机转写期间启用或切换自动提问不补发旧片段，可手动重提失败的问题', async () => {
+  const requests = [];
+  let onAnswer, count = 0;
+  const { context, elements } = await workspace({
+    onAnswer(callback) { onAnswer = callback; },
+    async transcribe() { return { text: '片段' + ++count, elapsedMs: 1 }; },
+    async ask(question, { id }) { requests.push({ question, id }); },
+  }, true);
+  const run = code => vm.runInContext(code, context);
+  run("config = {practice:{answerSkill:'test'}}; answerSkills = [{id:'test',name:'测试'}];" +
+    "showBusiness({local:true,interview:{interview_session_id:'local'}}); cloudEnabled = true");
+  const segment = () => run("newSegment(new Int16Array(16).buffer, 'microphone')");
+  const toggle = enabled => run("$('auto-ask').checked = " + enabled + "; $('auto-ask').onchange()");
+  segment();
+  toggle(true);
+  segment();
+  toggle(false);
+  toggle(true);
+  segment();
+  await Promise.all(run('transcriptionQueues.values()'));
+  assert.deepEqual(requests.map(item => item.question), ['片段3']);
+  onAnswer({ type: 'error', id: requests[0].id, message: '请求失败' });
+  const ask = elements.get('segments').children[0].children.at(-1).children[1];
+  assert.equal(ask.textContent, '重新提问');
+  ask.onclick();
+  assert.deepEqual(requests[1], requests[0]);
+});
+
+test('本机自动提问在断句时记录资料选择，手动提问按点击时的选择，关闭后不再附带', async () => {
+  const requests = [];
+  const documents = [{ name: '项目', text: '项目正文' }];
+  const { context, elements } = await workspace({
+    async listMaterials() { return { documents }; },
+    async enableMaterials(enabled) { return { documents, activeId: enabled ? 'current' : undefined }; },
+    async transcribe() { return { text: '讲讲这个项目', elapsedMs: 1 }; },
+    async ask(_text, options) { requests.push(options); },
+  }, true);
+  const run = code => vm.runInContext(code, context);
+  run("config = {practice:{answerSkill:'test'}}; answerSkills = [{id:'test',name:'测试'}];" +
+    "showBusiness({local:true,interview:{interview_session_id:'local'}}); cloudEnabled = true; window.MaterialsUI.setCloud(true)");
+  await run('window.MaterialsUI.init()');
+  const toggle = async value => {
+    const box = elements.get('materials-home-enabled');
+    box.checked = value;
+    await box.onchange();
+    assert.equal(elements.get('materials-enabled').checked, value);
+  };
+  const segment = () => run("newSegment(new Int16Array(16).buffer, 'microphone')");
+  segment();
+  await Promise.all(run('transcriptionQueues.values()'));
+  await toggle(true);
+  elements.get('segments').children[0].children.at(-1).children[1].onclick();
+  run("$('auto-ask').checked=true");
+  segment();
+  await Promise.all(run('transcriptionQueues.values()'));
+  await toggle(false);
+  segment();
+  await toggle(true);
+  await Promise.all(run('transcriptionQueues.values()'));
+  assert.deepEqual(requests.map(r => r.materialsId), ['current', 'current', undefined]);
+});
+
+test('本机连续对话适用于手动和自动提问，清空后使用新上下文，换场自动关闭', async () => {
+  const calls = [];
+  let generation = 0, answer;
+  const { context, elements } = await workspace({
+    onAnswer(fn) { answer = fn; },
+    async resetConversation(enabled) { return enabled ? 'context-' + ++generation : undefined; },
+    async transcribe() { return { text: '追问', elapsedMs: 1 }; },
+    async ask(text, options) { calls.push(options); },
+  }, true);
+  const run = code => vm.runInContext(code, context);
+  run("config = {practice:{answerSkill:'test'}}; answerSkills = [{id:'test',name:'测试'}];" +
+    "showBusiness({local:true,interview:{interview_session_id:'a'}}); cloudEnabled=true; renderConversation()");
+  const box = elements.get('conversation-enabled');
+  assert.equal(box.checked, false);
+  box.checked = true;
+  await box.onchange();
+  const segment = async () => {
+    run("newSegment(new Int16Array(16).buffer, 'microphone')");
+    await Promise.all(run('transcriptionQueues.values()'));
+  };
+  await segment();
+  elements.get('segments').children[0].children.at(-1).children[1].onclick();
+  answer({ id: calls[0].id, type: 'done' });
+  run("$('auto-ask').checked=true");
+  await segment();
+  answer({ id: calls[1].id, type: 'start', historyCount: 1 });
+  assert.match(run('Array.from(automaticAnswers.values())[0].tag.textContent'), /前文 1 题/);
+  await elements.get('conversation-clear').onclick();
+  await segment();
+  assert.deepEqual(calls.map(c => c.conversationId), ['context-1', 'context-1', 'context-2']);
+  run("showBusiness({local:true})");
+  assert.equal(box.checked, false);
+  assert.equal(run('questionOptions().conversationId'), undefined);
 });
 
 test('转写期间换场，旧场次的问题不会自动投到新场次', async () => {

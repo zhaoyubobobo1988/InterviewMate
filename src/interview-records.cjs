@@ -9,6 +9,7 @@ const { INTERVIEW_LANGUAGES } = require('./interview-languages.cjs');
 const { InterviewRecordDatabase } = require('./interview-record-db.cjs');
 
 const DATABASE = 'history.sqlite';
+const LOCAL_PROFILE = Object.freeze({ local: true });
 const AUDIO_FILE = /^[a-f0-9]{64}\.wav$/;
 const AUDIO_TEMP = /^[a-f0-9]{64}\.wav\.[a-f0-9-]{36}\.tmp$/;
 const hash = values => createHash('sha256').update(JSON.stringify(values)).digest('hex');
@@ -93,7 +94,9 @@ class InterviewRecords {
     this.prepared = new Map();
   }
 
-  folder({ baseUrl, userId }) {
+  folder(account) {
+    if (account === LOCAL_PROFILE) return path.join(this.root, 'local');
+    const { baseUrl, userId } = account;
     if (!userId) throw new Error('缺少校内账号标识，无法访问本机记录');
     return path.join(this.root, hash([baseUrl, userId]));
   }
@@ -124,7 +127,7 @@ class InterviewRecords {
       const staged = await fs.mkdtemp(path.join(this.root, prefix));
       try {
         const db = new InterviewRecordDatabase(path.join(staged, DATABASE), { initialize: true });
-        try { warning = await importLegacy(this.root, staged, account, db); }
+        try { if (account !== LOCAL_PROFILE) warning = await importLegacy(this.root, staged, account, db); }
         finally { db.close(); }
         // 原 JSON 和 WAV 留在旧目录，完整导入才发布新目录。
         await fs.rename(staged, folder);
@@ -238,18 +241,19 @@ class InterviewRecords {
       const elapsed = record.elapsedSeconds ?? (record.endedAt
         ? Math.max(0, Math.floor((Date.parse(record.endedAt) - Date.parse(record.startedAt)) / 1000)) : null);
       const sections = ['# 面试记录', '开场 ' + record.startedAt,
-        '时长 ' + (elapsed === null ? '待确认' : elapsed + ' 秒'),
-        '扣时 ' + (record.chargedSeconds === undefined ? '待确认' : record.chargedSeconds + ' 秒')];
+        '时长 ' + (elapsed === null ? '待确认' : elapsed + ' 秒')];
+      if (account !== LOCAL_PROFILE) sections.push('扣时 ' + (record.chargedSeconds === undefined ? '待确认' : record.chargedSeconds + ' 秒'));
       for (const [index, question] of record.questions.entries()) {
         const number = 'Q' + String(index + 1).padStart(3, '0');
-        sections.push('## ' + number, question.text || '录音片段');
         const display = question.presentation;
-        if (display) {
+        const role = display?.speaker === 'candidate' ? ' 候选人' : display?.speaker === 'interviewer' ? ' 面试官' : '';
+        sections.push('## ' + number + role, question.text || '录音片段');
+        if (display?.code) {
           const language = INTERVIEW_LANGUAGES.find(item => item.code === display.code);
           sections.push('作答语言 · ' + language.name + (display.chinese ? ' · 逐句中文对照' : ''));
         }
         const answer = question.answer || '暂无回答';
-        sections.push(display?.chinese ? answer.replaceAll('\n', '  \n') : answer);
+        if (display?.speaker !== 'candidate') sections.push(display?.chinese ? answer.replaceAll('\n', '  \n') : answer);
         const file = audioLocation(folder, id, question.id, question.audioPath);
         if (!file) continue;
         if (!await fileInfo(file)) {
@@ -271,4 +275,4 @@ class InterviewRecords {
   }
 }
 
-module.exports = { InterviewRecords };
+module.exports = { InterviewRecords, LOCAL_PROFILE };

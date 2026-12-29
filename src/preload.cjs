@@ -1,6 +1,13 @@
 const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('workbench', {
   getConfig: () => ipcRenderer.invoke('config:get'),
+  configureCloud: value => ipcRenderer.invoke('cloud:configure', value),
+  resetConversation: enabled => ipcRenderer.invoke('conversation:reset', enabled),
+  listMaterials: () => ipcRenderer.invoke('materials:list'),
+  importMaterials: () => ipcRenderer.invoke('materials:import'),
+  saveMaterial: item => ipcRenderer.invoke('materials:save', item),
+  removeMaterial: name => ipcRenderer.invoke('materials:remove', name),
+  enableMaterials: enabled => ipcRenderer.invoke('materials:enable', enabled),
   setWindowPrivacy: enabled => ipcRenderer.invoke('window:privacy', enabled),
   saveAnswerSkill: value => ipcRenderer.invoke('skills:save', value),
   listServerKnowledge: () => ipcRenderer.invoke('server-knowledge:list'),

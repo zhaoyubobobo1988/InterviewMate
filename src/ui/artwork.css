@@ -29,7 +29,7 @@ body:has(#skills:not([hidden])) {
   --art-paper: #efe9de;
   --art-focus: 32%;
 }
-body:has(#knowledge:not([hidden])) {
+body:has(:is(#knowledge, #local-knowledge):not([hidden])) {
   --art-image: url("art/mucha-20950315.webp");
   --art-paper: #efebe0;
   --art-focus: 41%;

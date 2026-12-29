@@ -1,4 +1,5 @@
-const { app, BrowserWindow, ipcMain, protocol, net, session, desktopCapturer, dialog, Menu, safeStorage, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, protocol, net, session, desktopCapturer, dialog, Menu, safeStorage, shell, utilityProcess } = require('electron');
+const process = require('node:process');
 const { existsSync, mkdirSync } = require('node:fs');
 const path = require('node:path');
 const fs = require('node:fs/promises');
@@ -11,20 +12,26 @@ const { BilingualStream } = require('./bilingual-stream.cjs');
 const { ServerAnswers } = require('./server-answers.cjs');
 const { BusinessSession } = require('./business-session.cjs');
 const { createCampusConnection, loadCampusConnection } = require('./campus-connection.cjs');
-const { InterviewRecords } = require('./interview-records.cjs');
+const { InterviewRecords, LOCAL_PROFILE } = require('./interview-records.cjs');
+const { LocalSession } = require('./local-session.cjs');
+const { LocalMaterials, MARKDOWN_EXTENSIONS } = require('./local-materials.cjs');
+const { CloudAnswers } = require('./cloud-answers.cjs');
+const { AsrProcess } = require('./asr-process.cjs');
+const { checkHotwords } = require('./local-asr.cjs');
 const { AccountPreferences, accountKey } = require('./account-preferences.cjs');
 const { CampusLibrary } = require('./knowledge-batches.cjs');
 const { parseUpdateChannel, checkUpdate, downloadUpdate } = require('./updates.cjs');
 
-app.setName('InterviewMate');
+const standalone = require('../package.json').standalone === true || (!app.isPackaged && process.argv.includes('--standalone'));
+app.setName(standalone ? 'InterviewMate Local' : 'InterviewMate');
 const root = path.resolve(__dirname, '..');
 const workspaceData = app.isPackaged ? app.getPath('userData') : path.join(root, 'local-data');
-const demoMode = !app.isPackaged && existsSync(path.join(workspaceData, 'https-demo.enabled'));
-const dataDirectory = demoMode ? path.join(workspaceData, 'https-demo-data') : workspaceData;
+const demoMode = !standalone && !app.isPackaged && existsSync(path.join(workspaceData, 'https-demo.enabled'));
+const dataDirectory = standalone ? path.join(workspaceData, 'standalone') : demoMode ? path.join(workspaceData, 'https-demo-data') : workspaceData;
 const configFile = path.join(dataDirectory, 'config.local.json');
 const SERVICE_REQUIRED = '请检查校内服务地址和转写模型配置';
 const assets = new Set([
-  'index.html', 'styles.css', 'artwork.css', 'renderer.js', 'audio.js', 'pcm-worklet.js', 'knowledge.js',
+  'index.html', 'styles.css', 'artwork.css', 'renderer.js', 'audio.js', 'pcm-worklet.js', 'knowledge.js', 'materials.js',
   'mucha-login-background.jpg', 'mucha-season-wordmarks.png',
   'fonts/Aubrey-Regular.ttf',
   'art/mucha-20950262.webp',
@@ -40,6 +47,7 @@ app.setPath('userData', path.join(dataDirectory, 'electron'));
 const primaryInstance = app.requestSingleInstanceLock();
 if (!primaryInstance) app.quit();
 let window, config, sharedConfig, library, campusCa, business, serverAnswers, fetchService, preferenceKey;
+let localAsr, cloud, cloudWarning, localSettings, materials;
 app.on('second-instance', () => { window?.show(); window?.focus(); });
 const records = new InterviewRecords(path.join(dataDirectory, 'interview-records'));
 const preferences = new AccountPreferences(path.join(dataDirectory, 'account-preferences.json'));
@@ -50,8 +58,24 @@ let update = { message: '更新通道未配置' }, installingUpdate = false;
 const asrControllers = new Set();
 const answerControllers = new Map();
 
+function workspaceReady() { return standalone || business.signedIn; }
+function currentProfile() { return standalone ? LOCAL_PROFILE : business.account; }
+
+function interviewProvider() {
+  if (standalone) return { interviewId: business.requireInterview() };
+  const provider = business.provider(config.asr, true);
+  if (!hasServiceConfig(provider)) throw new Error(SERVICE_REQUIRED);
+  return provider;
+}
+
+function stopRequests() {
+  for (const controller of asrControllers) controller.abort();
+  for (const controller of answerControllers.values()) controller.abort();
+}
+
 function serviceErrorMessage(error) {
   const message = error.message;
+  if (standalone) return message;
   const host = new URL(config.asr.baseUrl).hostname;
   if (error.address || error.hostname || /:\/\//.test(message) || message.toLowerCase().includes(host)) {
     return '服务请求失败，请检查网络或联系管理员';
@@ -100,10 +124,11 @@ async function accountResult(action) {
 }
 
 async function savePersonalSettings(next, windowPrivacy = window.isContentProtected()) {
-  const account = business.account;
-  const key = accountKey(account, demoMode);
+  const account = currentProfile();
+  const key = standalone ? 'local' : accountKey(account, demoMode);
+  if (standalone) checkHotwords(next.asr.hotwords);
   await preferences.save(key, { practice: next.practice, hotwords: next.asr.hotwords, windowPrivacy });
-  if (business.account === account) config = next;
+  if (currentProfile() === account) config = next;
 }
 
 function logRequest(name, status, details) {
@@ -189,7 +214,7 @@ function ownPage(url) {
 function handle(name, action, { beforeLogin = false } = {}) {
   ipcMain.handle(name, async (event, value) => {
     if (event.sender !== window?.webContents || !ownPage(event.senderFrame.url)) throw new Error('拒绝非工作台页面请求');
-    if (!beforeLogin && !business.signedIn) throw new Error('请先登录校内账号');
+    if (!beforeLogin && !workspaceReady()) throw new Error('请先登录校内账号');
     try {
       const result = await action(value);
       logRequest(name, result?.error ? 'failed' : 'ok');
@@ -204,7 +229,7 @@ function handle(name, action, { beforeLogin = false } = {}) {
 }
 
 function emit(value) {
-  if (business.signedIn && window && !window.isDestroyed()) window.webContents.send('answer:event', value);
+  if (workspaceReady() && window && !window.isDestroyed()) window.webContents.send('answer:event', value);
 }
 
 function rememberRecord(account, work) {
@@ -214,13 +239,13 @@ function rememberRecord(account, work) {
       : '部分面试记录未能保存，请检查本地目录';
     if (recordsWarnings.get(account) !== warning) {
       recordsWarnings.set(account, warning);
-      if (account === business.account && window && !window.isDestroyed()) window.webContents.send('records:warning', warning);
+      if (account === currentProfile() && window && !window.isDestroyed()) window.webContents.send('records:warning', warning);
     }
     console.error(warning, error.message);
   });
 }
 
-if (primaryInstance) app.whenReady().then(async () => {
+async function startCampus() {
   let campus;
   if (demoMode) {
     const { startLocalHttpsDemo } = require('../scripts/local-https.cjs');
@@ -270,50 +295,13 @@ if (primaryInstance) app.whenReady().then(async () => {
     config = sharedConfig;
     if (window.isContentProtected()) window.setContentProtection(false);
     if (window.getOpacity() !== 1) window.setOpacity(1);
-    for (const controller of asrControllers) controller.abort();
-    for (const controller of answerControllers.values()) controller.abort();
+    stopRequests();
     window.webContents.reload();
   }, safeStorage, fetchService);
-  protocol.handle('workbench', request => {
-    const url = new URL(request.url);
-    const file = url.pathname.slice(1) || 'index.html';
-    if (url.hostname !== 'app' || !assets.has(file)) return new Response('Not found', { status: 404 });
-    return net.fetch(pathToFileURL(path.join(__dirname, 'ui', file)).href);
-  });
-  session.defaultSession.setPermissionCheckHandler((contents, permission, origin) => business.signedIn && contents === window?.webContents && ownPage(origin) && ['media', 'display-capture'].includes(permission));
-  session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
-    const allowed = business.signedIn && contents === window?.webContents && ownPage(details.requestingUrl);
-    callback(allowed && (permission === 'display-capture' || (permission === 'media' && !details.mediaTypes?.includes('video'))));
-  });
-  session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
-    if (!business.signedIn || !request.userGesture || !ownPage(request.securityOrigin)) return callback(null);
-    try {
-      const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
-      if (!sources.length) return callback(null);
-      callback({ video: sources[0], audio: 'loopback' });
-    } catch (error) { console.error('系统音频采集失败:', error.message); callback(null); }
-  });
-  handle('config:get', () => ({
-    config: publicConfig(config), answerSkills: ANSWER_SKILLS, interviewLanguages: INTERVIEW_LANGUAGES,
-    version: app.getVersion(), business: business.state(),
-    windowPrivacy: window.isContentProtected(), supportContact: campus?.supportContact || '', update: updateStatus(),
-  }));
-  handle('window:privacy', async enabled => {
-    if (typeof enabled !== 'boolean') throw new Error('窗口隐私设置无效');
-    await savePersonalSettings(config, enabled);
-    window.setContentProtection(enabled);
-    return window.isContentProtected();
-  });
-  handle('skills:save', async input => {
-    if (!input || typeof input.answerSkill !== 'string') throw new Error('请选择回答风格 Skill');
-    const { answerSkill, systemPrompt, hotwords = config.asr.hotwords, autoAsk = config.practice.autoAsk } = input;
-    const next = validateConfig({
-      asr: { ...config.asr, hotwords },
-      practice: { ...config.practice, answerSkill, systemPrompt, autoAsk },
-    });
-    await savePersonalSettings(next);
-    return { ...config.practice, hotwords: config.asr.hotwords };
-  });
+  return campus;
+}
+
+function registerCampusIpc() {
   handle('business:restore', () => accountResult(() => business.restore(config.asr.baseUrl)), { beforeLogin: true });
   handle('business:register', credentials => accountResult(() => business.register(config.asr.baseUrl, credentials)), { beforeLogin: true });
   handle('business:login', credentials => accountResult(() => business.login(config.asr.baseUrl, credentials)), { beforeLogin: true });
@@ -329,16 +317,6 @@ if (primaryInstance) app.whenReady().then(async () => {
   });
   handle('business:balance', () => business.refreshBalance());
   handle('business:ledger', offset => business.ledger(offset));
-  handle('business:start', () => business.start());
-  handle('business:end', () => business.end());
-  handle('diagnostics:export', async () => {
-    const selected = await dialog.showSaveDialog(window, {
-      defaultPath: 'InterviewMate-诊断.json', filters: [{ name: '诊断记录', extensions: ['json'] }],
-    });
-    if (selected.canceled) return false;
-    await fs.writeFile(selected.filePath, JSON.stringify({ version: app.getVersion(), demo: demoMode, events: diagnostics }, null, 2));
-    return true;
-  });
   handle('update:install', async () => {
     if (installingUpdate || !update.available) return false;
     if (business.interview) throw new Error('请结束当前面试后安装更新');
@@ -361,36 +339,6 @@ if (primaryInstance) app.whenReady().then(async () => {
       installingUpdate = false;
       if (file) await fs.rm(file, { force: true });
     }
-  });
-  handle('records:list', async () => {
-    const { account } = business;
-    const result = await records.list(account);
-    return { ...result, warning: [result.warning, recordsWarnings.get(account)].filter(Boolean).join(' ') };
-  });
-  handle('records:get', id => records.get(business.account, id));
-  handle('records:audio', ({ id, questionId }) => records.audio(business.account, id, questionId));
-  handle('records:save-audio', async ({ id, questionId }) => {
-    const wav = await records.audio(business.account, id, questionId);
-    const selected = await dialog.showSaveDialog(window, { defaultPath: '面试录音.wav', filters: [{ name: 'WAV 音频', extensions: ['wav'] }] });
-    if (selected.canceled) return false;
-    await fs.writeFile(selected.filePath, wav);
-    return true;
-  });
-  handle('records:export', async id => {
-    const { account } = business;
-    const selected = await dialog.showSaveDialog(window, {
-      title: '导出整场面试', defaultPath: '面试记录.zip', filters: [{ name: 'ZIP 压缩包', extensions: ['zip'] }],
-    });
-    return selected.canceled ? null : records.export(account, id, selected.filePath);
-  });
-  handle('records:remove', async id => {
-    const { account, interview } = business;
-    if (interview?.interview_session_id === id) throw new Error('请先结束本场面试');
-    await records.get(account, id);
-    const { response } = await dialog.showMessageBox(window, {
-      type: 'warning', message: '删除这场面试记录和录音？', buttons: ['取消', '删除'], defaultId: 0, cancelId: 0,
-    });
-    return response === 1 && records.remove(account, id);
   });
   handle('service:status', async () => {
     const provider = business.provider(config.asr);
@@ -434,45 +382,219 @@ if (primaryInstance) app.whenReady().then(async () => {
     if (owner !== library) throw new Error('账号已切换');
     return owner.addFiles(selected.filePaths, documentId);
   });
+}
+
+async function startStandalone() {
+  business = new LocalSession(records);
+  const defaults = { practice: DEFAULT_CONFIG.practice, hotwords: '' };
+  localSettings = await preferences.load('local', defaults, defaults);
+  config = validateConfig({
+    asr: { ...DEFAULT_CONFIG.asr, model: 'Qwen3-ASR-0.6B', hotwords: localSettings.hotwords },
+    practice: { ...localSettings.practice, autoAsk: false },
+  });
+  checkHotwords(config.asr.hotwords);
+  localAsr = new AsrProcess(utilityProcess,
+    app.isPackaged ? process.resourcesPath : workspaceData, app.isPackaged ? process.resourcesPath : root);
+  cloud = new CloudAnswers(path.join(dataDirectory, 'cloud.local.json'), safeStorage);
+  try { await cloud.restore(); }
+  catch { cloudWarning = '本机密钥读取失败，请在设置中重新配置云端回答'; }
+  handle('conversation:reset', enabled => {
+    if (enabled && !cloud.status().enabled) throw new Error('请先在设置中启用云端回答');
+    return business.resetConversation(enabled);
+  });
+  materials = new LocalMaterials(path.join(dataDirectory, 'materials.local.json'), () => business.clearTurns());
+  try { await materials.load(); }
+  catch {
+    materials = undefined;
+    handle('materials:list', () => { throw new Error('本机资料读取失败，请检查 materials.local.json，仍可正常转写和提问'); });
+  }
+  if (materials) {
+    handle('materials:list', () => materials.state());
+    handle('materials:import', async () => {
+      const selected = await dialog.showOpenDialog(window, {
+        title: '导入 Markdown 资料', properties: ['openFile', 'multiSelections'],
+        filters: [{ name: 'Markdown', extensions: MARKDOWN_EXTENSIONS }],
+      });
+      if (selected.canceled) return;
+      return materials.importMarkdown(selected.filePaths);
+    });
+    handle('materials:save', item => materials.add([item]));
+    handle('materials:remove', async name => {
+      const { response } = await dialog.showMessageBox(window, {
+        type: 'question', message: '从知识库移除这份资料？', detail: name + '\n原文件会保留。',
+        buttons: ['取消', '移除'], defaultId: 0, cancelId: 0,
+      });
+      if (response === 1) return materials.remove(name);
+    });
+    handle('materials:enable', enabled => {
+      if (enabled && !cloud.status().enabled) throw new Error('请先在设置中启用云端回答');
+      return materials.enable(enabled);
+    });
+  }
+  handle('cloud:configure', async input => {
+    const status = await cloud.configure(input);
+    business.resetConversation(false);
+    materials?.enable(false);
+    for (const controller of answerControllers.values()) controller.abort();
+    cloudWarning = undefined;
+    return status;
+  });
+  handle('service:status', async () => {
+    await localAsr.ready;
+    return { asr: !localAsr.error, message: localAsr.error };
+  });
+}
+
+if (primaryInstance) app.whenReady().then(async () => {
+  let campus;
+  if (standalone) await startStandalone();
+  else {
+    campus = await startCampus();
+    if (!campus) return;
+    registerCampusIpc();
+  }
+  protocol.handle('workbench', request => {
+    const url = new URL(request.url);
+    const file = url.pathname.slice(1) || 'index.html';
+    if (url.hostname !== 'app' || !assets.has(file)) return new Response('Not found', { status: 404 });
+    return net.fetch(pathToFileURL(path.join(__dirname, 'ui', file)).href);
+  });
+  session.defaultSession.setPermissionCheckHandler((contents, permission, origin) => workspaceReady() && contents === window?.webContents && ownPage(origin) && ['media', 'display-capture'].includes(permission));
+  session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
+    const allowed = workspaceReady() && contents === window?.webContents && ownPage(details.requestingUrl);
+    callback(allowed && (permission === 'display-capture' || (permission === 'media' && !details.mediaTypes?.includes('video'))));
+  });
+  session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
+    if (!workspaceReady() || !request.userGesture || !ownPage(request.securityOrigin)) return callback(null);
+    try {
+      const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
+      if (!sources.length) return callback(null);
+      callback({ video: sources[0], audio: 'loopback' });
+    } catch (error) { console.error('系统音频采集失败:', error.message); callback(null); }
+  });
+  handle('config:get', () => ({
+    config: publicConfig(config), answerSkills: ANSWER_SKILLS, interviewLanguages: INTERVIEW_LANGUAGES,
+    ...(standalone && { cloud: cloud.status(), cloudWarning }),
+    version: app.getVersion(), business: business.state(),
+    windowPrivacy: window.isContentProtected(), supportContact: campus?.supportContact || '', update: updateStatus(),
+  }));
+  handle('window:privacy', async enabled => {
+    if (typeof enabled !== 'boolean') throw new Error('窗口隐私设置无效');
+    await savePersonalSettings(config, enabled);
+    window.setContentProtection(enabled);
+    return window.isContentProtected();
+  });
+  handle('skills:save', async input => {
+    if (!input || typeof input.answerSkill !== 'string') throw new Error('请选择回答风格 Skill');
+    const { answerSkill, systemPrompt, hotwords = config.asr.hotwords, autoAsk = config.practice.autoAsk } = input;
+    const next = validateConfig({
+      asr: { ...config.asr, hotwords },
+      practice: { ...config.practice, answerSkill, systemPrompt, autoAsk },
+    });
+    await savePersonalSettings(next);
+    return { ...config.practice, hotwords: config.asr.hotwords };
+  });
+  handle('business:start', () => business.start());
+  handle('business:end', () => {
+    if (standalone) stopRequests();
+    return business.end();
+  });
+  handle('diagnostics:export', async () => {
+    const selected = await dialog.showSaveDialog(window, {
+      defaultPath: 'InterviewMate-诊断.json', filters: [{ name: '诊断记录', extensions: ['json'] }],
+    });
+    if (selected.canceled) return false;
+    await fs.writeFile(selected.filePath, JSON.stringify({ version: app.getVersion(), demo: demoMode, events: diagnostics }, null, 2));
+    return true;
+  });
+  handle('records:list', async () => {
+    const account = currentProfile();
+    const result = await records.list(account);
+    return { ...result, warning: [result.warning, recordsWarnings.get(account)].filter(Boolean).join(' ') };
+  });
+  handle('records:get', id => records.get(currentProfile(), id));
+  handle('records:audio', ({ id, questionId }) => records.audio(currentProfile(), id, questionId));
+  handle('records:save-audio', async ({ id, questionId }) => {
+    const wav = await records.audio(currentProfile(), id, questionId);
+    const selected = await dialog.showSaveDialog(window, { defaultPath: '面试录音.wav', filters: [{ name: 'WAV 音频', extensions: ['wav'] }] });
+    if (selected.canceled) return false;
+    await fs.writeFile(selected.filePath, wav);
+    return true;
+  });
+  handle('records:export', async id => {
+    const account = currentProfile();
+    const selected = await dialog.showSaveDialog(window, {
+      title: '导出整场面试', defaultPath: '面试记录.zip', filters: [{ name: 'ZIP 压缩包', extensions: ['zip'] }],
+    });
+    return selected.canceled ? null : records.export(account, id, selected.filePath);
+  });
+  handle('records:remove', async id => {
+    const account = currentProfile(), { interview } = business;
+    if (interview?.interview_session_id === id) throw new Error('请先结束本场面试');
+    await records.get(account, id);
+    const { response } = await dialog.showMessageBox(window, {
+      type: 'warning', message: '删除这场面试记录和录音？', buttons: ['取消', '删除'], defaultId: 0, cancelId: 0,
+    });
+    return response === 1 && records.remove(account, id);
+  });
   handle('audio:transcribe', async input => {
     if (!input || !(input.pcm instanceof ArrayBuffer) || !input.pcm.byteLength || input.pcm.byteLength > MAX_AUDIO_BYTES || input.pcm.byteLength % 2) throw new Error('音频必须为不超过 5 分钟的 16 kHz 单声道 Int16 PCM');
-    const provider = business.provider(config.asr, true);
-    if (!hasServiceConfig(provider)) throw new Error(SERVICE_REQUIRED);
+    const provider = interviewProvider();
     if (!isRequestId(input.id)) throw new Error('无效的题目编号');
-    const account = business.account;
+    const speaker = standalone ? input.speaker : undefined;
+    if (speaker !== undefined && speaker !== 'candidate' && speaker !== 'interviewer') throw new Error('无效的面试角色');
+    const account = currentProfile();
     const pcm = Buffer.from(input.pcm);
     const controller = new AbortController(); asrControllers.add(controller);
     const start = performance.now();
     try {
       rememberRecord(account, records.updateQuestion(account, provider.interviewId, { id: input.id }, pcmToWav(pcm)));
-      const result = await transcribeResult(provider, pcm, controller.signal, input.id, fetchService);
+      const result = standalone
+        ? await localAsr.transcribe(input.pcm, config.asr.hotwords, controller.signal)
+        : await transcribeResult(provider, pcm, controller.signal, input.id, fetchService);
       const language = typeof result.language === 'string' ? result.language : undefined;
+      let inDialogue = false;
+      if (speaker && business.interview?.interview_session_id === provider.interviewId) {
+        const scope = input.materialsId === materials?.activeId ? input.conversationId : undefined;
+        inDialogue = business.recordSpeech(input.id, speaker, result.text, scope);
+      }
       rememberRecord(account, records.updateQuestion(account, provider.interviewId, {
         id: input.id, transcript: result.text, asrLanguage: language,
+        ...(speaker && { presentation: { speaker } }),
       }));
-      return { text: result.text, language, requestId: result.request_id, elapsedMs: Math.round(performance.now() - start) };
+      return { text: result.text, language, requestId: result.request_id, elapsedMs: Math.round(performance.now() - start), inDialogue };
     } finally { asrControllers.delete(controller); }
   });
   handle('answer:start', input => {
     if (!input || typeof input.question !== 'string' || !input.question.trim() || input.question.length > 20000) throw new Error('请输入 1–20000 字符的问题');
-    const provider = business.provider(config.asr, true);
-    if (!hasServiceConfig(provider)) throw new Error(SERVICE_REQUIRED);
+    const provider = interviewProvider();
     const { id, requestId } = input;
     if (!isRequestId(id) || (requestId !== undefined && !isRequestId(requestId))) throw new Error('无效的题目或转写编号');
     if (answerControllers.has(id)) throw new Error('此题正在回答');
     const { suffix, presentation } = answerLanguage(input.language, input.chinese);
     const context = answerSettings(suffix, presentation.chinese);
+    if (standalone && materials) context.materials = materials.forQuestion(input.materialsId);
     const stream = presentation.chinese ? new BilingualStream() : null;
     const owner = library;
     const version = owner?.enabledVersion;
-    const account = business.account;
+    const account = currentProfile();
     const question = input.question.trim();
+    const speaker = standalone && business.speakers.get(id);
+    if (speaker === 'candidate') throw new Error('候选人发言仅作对话上下文');
+    const scope = standalone && input.materialsId === materials?.activeId ? input.conversationId : undefined;
+    if (speaker === 'interviewer') {
+      presentation.speaker = speaker;
+      context.dialogue = business.dialogueBefore(scope, id);
+    }
+    const turn = standalone && !speaker && business.beginTurn(scope, id, question);
+    if (turn) context.history = turn.history;
     let answer = '', doneEvent, archived = false;
     const controller = new AbortController();
     const publishEvent = timedEvents(controller, id);
     const rememberAnswer = status => {
       if (archived) return;
       archived = true;
+      if (turn) turn.finish(status === 'done' ? answer : undefined);
       if (stream) presentation.kinds = stream.kinds;
       rememberRecord(account, records.updateQuestion(account, provider.interviewId, {
         id, text: question, answer, status, presentation,
@@ -480,7 +602,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     };
     controller.signal.addEventListener('abort', () => rememberAnswer('cancelled'), { once: true });
     answerControllers.set(id, controller);
-    serverAnswers.answer(provider, context, question, event => {
+    const onEvent = event => {
       if (controller.signal.aborted) return;
       if (event.type === 'knowledge' && version && library === owner &&
           ['knowledge_changed', 'knowledge_not_ready'].includes(event.reason)) {
@@ -500,8 +622,12 @@ if (primaryInstance) app.whenReady().then(async () => {
         answer += event.delta;
       }
       publishEvent(event);
-    }, controller.signal,
-      { question_id: id, request_id: requestId }, version)
+    };
+    const request = standalone
+      ? cloud.answer(context, question, onEvent, controller.signal)
+      : serverAnswers.answer(provider, context, question, onEvent, controller.signal,
+        { question_id: id, request_id: requestId }, version);
+    request
       .then(() => { rememberAnswer('done'); publishEvent(doneEvent); })
       .catch(error => {
         const type = controller.signal.aborted ? 'cancelled' : 'error';
@@ -523,7 +649,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   window = new BrowserWindow({
     width: 1380, height: 900, minWidth: 940, minHeight: 660,
-    title: demoMode ? 'InterviewMate · 本机 HTTPS 演示' : 'InterviewMate · 面试助理',
+    title: standalone ? 'InterviewMate · 本机版' : demoMode ? 'InterviewMate · 本机 HTTPS 演示' : 'InterviewMate · 面试助理',
     backgroundColor: '#faf9f5', show: false,
     ...(platform() === 'win32' && {
       icon: path.join(__dirname, 'assets', 'interviewmate.ico'),
@@ -533,6 +659,10 @@ if (primaryInstance) app.whenReady().then(async () => {
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  if (standalone) {
+    if (localSettings.windowPrivacy === true) window.setContentProtection(true);
+    if (localSettings.windowOpacity >= 0.2 && localSettings.windowOpacity <= 1) window.setOpacity(localSettings.windowOpacity);
+  }
   window.webContents.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown' || !input.control || input.alt || input.shift || input.meta) return;
     if (input.key !== 'ArrowUp' && input.key !== 'ArrowDown') return;
@@ -541,24 +671,28 @@ if (primaryInstance) app.whenReady().then(async () => {
     const step = input.key === 'ArrowUp' ? -10 : 10;
     const opacity = Math.max(20, Math.min(100, opacityPercent + step)) / 100;
     window.setOpacity(opacity);
-    if (business.account) preferences.save(accountKey(business.account, demoMode), { windowOpacity: opacity })
+    if (currentProfile()) preferences.save(standalone ? 'local' : accountKey(business.account, demoMode), { windowOpacity: opacity })
       .catch(() => logRequest('window:opacity', 'failed'));
   });
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.webContents.on('render-process-gone', (_event, details) => console.error('页面进程退出:', details.reason));
   window.once('ready-to-show', () => window.show());
-  window.on('close', event => {
-    if (!library || !primaryInstance) return;
+  // app.quit() can skip window-all-closed. Finish the local record before the window disappears.
+  window.once('close', event => {
+    if (standalone ? !business.interview : !library) return;
     event.preventDefault();
     const closing = window;
-    void releaseDraft().finally(() => { if (!closing.isDestroyed()) closing.close(); });
+    if (standalone) stopRequests();
+    const cleanup = standalone ? business.end() : releaseDraft();
+    void cleanup.catch(error => dialog.showErrorBox('面试结束信息未保存', error.message))
+      .finally(() => { if (!closing.isDestroyed()) closing.close(); });
   });
   window.on('closed', () => {
-    for (const c of asrControllers) c.abort();
-    for (const controller of answerControllers.values()) controller.abort();
+    stopRequests();
+    localAsr?.worker.kill();
     window = undefined;
   });
-  await window.loadURL('workbench://app/index.html' + (demoMode ? '?local-https-demo' : ''));
+  await window.loadURL('workbench://app/index.html' + (standalone ? '?standalone' : demoMode ? '?local-https-demo' : ''));
   void refreshUpdate(campus);
   console.log(demoMode ? '本机 HTTPS 演示已就绪。' : '面试助理已启动。');
 }).catch(error => { console.error(error.message); dialog.showErrorBox('面试助理启动失败', error.message); app.quit(); });

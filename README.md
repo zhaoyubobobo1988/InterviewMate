@@ -14,6 +14,12 @@
 
 </div>
 
+## 本机版 · Windows x64
+
+本分支提供免登录的[本机版](docs/standalone-client.md)。Qwen3-ASR-0.6B 在本机用 CPU 识别语音，无需部署 InterviewMate 服务端。可用自己的百炼 API Key 调用 DeepSeek。在回答工作区开启“连续对话”，可带上本场近期问答继续追问。个人知识库支持导入 Markdown 文件或直接粘贴文字。开启后，每次提问都会附上已保存的全部 Markdown 原文。可从[个人资料模板](docs/个人资料模板.md)开始。
+
+从源码安装依赖和 Electron 后，先运行 `npm run model:install`，再运行 `npm run start:local`。使用 `npm run dist:local` 生成带模型的 Windows 目录包。下方已发布的安装包仍需连接服务端。
+
 ## 下载与安装
 
 | 系统 | 处理器 | 下载 v1.0.3 | 安装方式 |
@@ -50,7 +56,7 @@ Windows 安装程序未做发布者签名。Mac 应用使用临时签名，未�
 
 - **采音与转写**　选择麦克风或系统声音，按停顿自动分句。遇到长问题，可以切换到「长音频处理」。
 - **提问与回答**　自动提交识别结果，或手动选一句提问。可以添加专业热词、设置回答风格，逐段查看生成的回答。
-- **个人知识库**　服务端启用后，可上传 PDF、DOCX 和 Markdown 资料。整批更新成功后再切换版本，操作规则见[个人知识库说明](docs/campus-knowledge-prd.md)。
+- **校园版个人知识库**　服务端启用后，可上传 PDF、DOCX 和 Markdown 资料。整批更新成功后再切换版本，操作规则见[个人知识库说明](docs/campus-knowledge-prd.md)。
 - **练习复盘**　在本机按场次查看记录，导出问题、回答和录音。
 
 ## 接入自建服务

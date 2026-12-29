@@ -1,0 +1,16 @@
+InterviewMate Local uses the following components in addition to the desktop client.
+
+Qwen3-ASR-0.6B by the Qwen team
+https://huggingface.co/Qwen/Qwen3-ASR-0.6B
+Apache License 2.0 (Apache-2.0.txt)
+The bundled weights were converted to INT8 ONNX by the sherpa-onnx project.
+https://k2-fsa.github.io/sherpa/onnx/qwen3-asr/pretrained.html
+
+sherpa-onnx and its Node.js bindings by the sherpa-onnx contributors
+https://github.com/k2-fsa/sherpa-onnx
+Apache License 2.0 (Apache-2.0.txt)
+
+ONNX Runtime by Microsoft Corporation
+https://github.com/microsoft/onnxruntime
+MIT License (onnxruntime-LICENSE.txt)
+Additional third-party notices are in onnxruntime-ThirdPartyNotices.txt.
