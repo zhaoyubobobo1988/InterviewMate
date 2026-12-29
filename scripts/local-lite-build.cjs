@@ -16,5 +16,9 @@ module.exports = {
     { from: 'build/local-licenses', to: 'licenses' },
     { from: 'node_modules/sherpa-onnx-node', to: 'node_modules/sherpa-onnx-node' },
     { from: 'node_modules/sherpa-onnx-win-x64', to: 'node_modules/sherpa-onnx-win-x64' },
+    { from: 'node_modules/@timstewartj/smart-turn', to: 'node_modules/@timstewartj/smart-turn' },
+    { from: 'node_modules/onnxruntime-common', to: 'node_modules/onnxruntime-common', filter: ['package.json', 'dist/**/*'] },
+    { from: 'node_modules/onnxruntime-node', to: 'node_modules/onnxruntime-node',
+      filter: ['package.json', 'dist/**/*', 'bin/napi-v6/win32/x64/*'] },
   ],
 };

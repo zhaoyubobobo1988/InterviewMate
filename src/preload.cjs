@@ -54,6 +54,8 @@ contextBridge.exposeInMainWorld('workbench', {
   onUpdateStatus: callback => ipcRenderer.on('update:status', (_event, value) => callback(value)),
   onBusinessState: callback => { const listener = (_event, value) => callback(value); ipcRenderer.on('business:state', listener); return () => ipcRenderer.removeListener('business:state', listener); },
   primeTranscription: pcm => ipcRenderer.invoke('audio:prime', pcm),
+  prepareSmartTurn: () => ipcRenderer.invoke('smart-turn:prepare'),
+  predictTurn: pcm => ipcRenderer.invoke('smart-turn:predict', pcm),
   transcribe: (pcm, options) => ipcRenderer.invoke('audio:transcribe', { pcm, ...options }),
   ask: (question, options) => ipcRenderer.invoke('answer:start', { question, ...options }),
   stopAnswer: id => ipcRenderer.invoke('answer:stop', id),

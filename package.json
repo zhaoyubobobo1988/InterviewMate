@@ -22,8 +22,10 @@
     "test": "node --test tests/*.test.cjs"
   },
   "devDependencies": {
+    "@timstewartj/smart-turn": "0.1.1",
     "electron": "45.3.2",
     "electron-builder": "26.15.3",
+    "onnxruntime-node": "1.31.1",
     "pdfjs-dist": "6.5.438",
     "sherpa-onnx-node": "2.0.4"
   },

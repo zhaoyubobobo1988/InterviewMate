@@ -13,6 +13,7 @@ async function workspace(workbench = {}, standalone = false) {
     return {
       tagName, attributes: {}, dataset: {}, style: { setProperty(name, value) { this[name] = value; } }, children: [], checked: false,
       focus() {},
+      querySelector() { return null; },
       hidePopover() {},
       pause() {},
       removeAttribute(name) { delete this.attributes[name]; },
@@ -239,6 +240,167 @@ test('自动采音中按 G 保留当前语音，停止后可用原采音按钮�
   await elements.get('capture').onclick();
 });
 
+function frames(segmenter, n, speech = false) {
+  for (let i = 0; i < n; i++) segmenter.push(new Int16Array(1600), speech ? 0.1 : 0);
+}
+
+test('Smart Turn 复用预转写，预测只看最后 8 秒，接着说话或停止后不采用旧结果', async () => {
+  const { context } = await workspace({}, true);
+  const events = [], previews = [], predictions = [];
+  const segmenter = new context.window.SpeechSegmenter({
+    threshold: 0.015, silenceMs: 1200, maxFrames: 3000,
+    onPreview: pcm => previews.push(pcm),
+    predictTurn: pcm => {
+      const task = Promise.withResolvers();
+      predictions.push({ pcm, task });
+      return task.promise;
+    },
+    onTurnError: error => assert.fail(error),
+  }, (pcm, pause) => events.push({ pcm, pause }));
+  frames(segmenter, 90, true);
+  frames(segmenter, 4);
+  assert.equal(predictions[0].pcm.byteLength, 8 * 32000);
+  frames(segmenter, 3, true);
+  frames(segmenter, 4);
+  predictions[0].task.resolve(0.99);
+  await Promise.resolve();
+  frames(segmenter, 4);
+  assert.equal(events.length, 0);
+  predictions[1].task.resolve(0.1);
+  await Promise.resolve();
+  frames(segmenter, 9);
+  assert.equal(events.length, 0);
+  frames(segmenter, 1);
+  assert.equal(events[0].pause, 1800);
+  assert.equal(events[0].pcm, previews[1]);
+  frames(segmenter, 3, true);
+  frames(segmenter, 12);
+  assert.equal(events[1].pause, 1200, '预测太晚时保留原有断句上限');
+  predictions[2].task.resolve(0.15);
+  await Promise.resolve();
+  frames(segmenter, 4, true);
+  frames(segmenter, 4);
+  predictions[3].task.resolve(0.95);
+  await Promise.resolve();
+  frames(segmenter, 4);
+  assert.equal(events[2].pause, 800);
+  assert.equal(predictions.length, 4);
+});
+
+test('全自动默认用 Smart Turn 独立判停，短回答不抢在问题前面，暂停可切回固定静音，G 模式不调用模型', async () => {
+  const roles = [], requests = [];
+  let prepared = 0;
+  const { context, elements } = await workspace({
+    async getServiceStatus() { return { asr: true }; },
+    async prepareSmartTurn() { prepared++; },
+    async predictTurn(pcm) { requests.push(pcm); return requests.length === 1 ? 0.1 : 0.99; },
+    async primeTranscription() {},
+    async transcribe(_, { speaker }) { roles.push(speaker); return { text: '', elapsedMs: 1 }; },
+  }, true);
+  const run = code => vm.runInContext(code, context);
+  run("config={practice:{threshold:0.015,silenceMs:500}};showBusiness({local:true,interview:{interview_session_id:'test'}})");
+  const toggle = elements.get('turn-detector');
+  assert.equal(elements.get('turn-mode').hidden, false);
+  assert.equal(toggle.value, 'smart');
+  await run('refreshWorkspaceServices()');
+  await new Promise(resolve => setImmediate(resolve));
+  const capture = elements.get('capture');
+  await capture.onclick();
+  assert.equal(toggle.disabled, true);
+  assert.equal(prepared, 1);
+  const [system, mic] = run('captureInputs.map(x=>x.segmenter)');
+  frames(system, 4, true);
+  frames(system, 4);
+  frames(mic, 4, true);
+  frames(mic, 4);
+  frames(system, 4);
+  await new Promise(resolve => setImmediate(resolve));
+  for (let i = 0; i < 9; i++) { frames(system, 1); frames(mic, 1); }
+  assert.equal(roles.length, 0);
+  assert.ok(system.frames.length && mic.frames.length);
+  frames(system, 1);
+  frames(mic, 1);
+  await run("transcriptionQueues.get('dual')");
+  assert.deepEqual(roles, ['interviewer', 'candidate']);
+  await capture.onclick();
+  assert.equal(toggle.disabled, false);
+  toggle.value = 'silence';
+  await toggle.onchange();
+  await run('refreshWorkspaceServices()');
+  assert.equal(toggle.value, 'silence');
+  await capture.onclick();
+  const fixed = run('captureInputs[0].segmenter');
+  frames(fixed, 4, true);
+  frames(fixed, 11);
+  assert.ok(fixed.frames.length);
+  frames(fixed, 1);
+  assert.equal(fixed.frames.length, 0);
+  await capture.onclick();
+  toggle.value = 'smart';
+  elements.get('source').value = 'dual';
+  await elements.get('source').onchange();
+  assert.equal(elements.get('turn-mode').hidden, true);
+  await capture.onclick();
+  assert.equal(run('captureInputs.some(c=>c.options.predictTurn)'), false);
+  await capture.onclick();
+  assert.equal(requests.length, 2);
+});
+
+test('Smart Turn 首次加载不阻塞开场，加载结束后两路在原会话内启用', async () => {
+  const loading = Promise.withResolvers();
+  let prepared = 0;
+  const { context, elements } = await workspace({
+    async getServiceStatus() { return { asr: true }; },
+    prepareSmartTurn() { prepared++; return loading.promise; },
+  }, true);
+  const run = code => vm.runInContext(code, context);
+  run("config={practice:{silenceMs:500}};showBusiness({local:true,interview:{interview_session_id:'test'}})");
+  await run('refreshWorkspaceServices()');
+  await run('refreshWorkspaceServices()');
+  assert.equal(prepared, 1);
+  assert.match(elements.get('segmentation-mode').textContent, /暂用固定静音/);
+  await elements.get('capture').onclick();
+  const inputs = run('captureInputs');
+  assert.equal(inputs.length, 2);
+  assert.ok(inputs.every(input => !input.options.predictTurn));
+  loading.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(inputs.every(input => input.options.predictTurn));
+  assert.equal(elements.get('segmentation-mode').textContent, 'Smart Turn 智能断句');
+  await elements.get('capture').onclick();
+});
+
+test('Smart Turn 启用失败或推理出错会告知用户并恢复两路静音断句', async () => {
+  let fail = true;
+  const { context, elements } = await workspace({
+    async getServiceStatus() { return { asr: true }; },
+    async prepareSmartTurn() { if (fail) throw new Error('下载失败'); },
+    async predictTurn() { throw new Error('推理失败'); },
+    async primeTranscription() {},
+    async transcribe() { return { text: '', elapsedMs: 1 }; },
+  }, true);
+  const run = code => vm.runInContext(code, context);
+  run("config={practice:{threshold:0.015,silenceMs:500}};workspaceServices={asr:true};showBusiness({local:true,interview:{interview_session_id:'test'}})");
+  const toggle = elements.get('turn-detector');
+  await run('refreshWorkspaceServices()');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(toggle.value, 'silence');
+  assert.match(elements.get('toast').textContent, /下载失败/);
+  fail = false;
+  toggle.value = 'smart';
+  await toggle.onchange();
+  await elements.get('capture').onclick();
+  const seg = run('captureInputs[0].segmenter');
+  frames(seg, 3, true);
+  frames(seg, 4);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(toggle.value, 'silence');
+  assert.match(elements.get('toast').textContent, /推理失败/);
+  assert.equal(run('captureInputs.some(c=>c.options.predictTurn)'), false);
+  frames(seg, 8);
+  assert.equal(seg.frames.length, 0);
+});
+
 test('全自动双路不需 G，合并短停顿，保留非提问发言，只有面试官问题触发回答', async () => {
   const heard = [], asked = [];
   const previews = [], finals = [];
@@ -263,6 +425,7 @@ test('全自动双路不需 G，合并短停顿，保留非提问发言，只有
   run("config={practice:{threshold:0.015,silenceMs:500,answerSkill:'test'}}; answerSkills=[{id:'test',name:'测试'}];" +
     "workspaceServices={asr:true}; showBusiness({local:true}); cloudEnabled=true; $('auto-ask').checked=true");
   assert.equal(elements.get('source').value, 'dual-auto');
+  elements.get('turn-detector').value = 'silence';
   await elements.get('auto-ask').onchange();
   await elements.get('capture').onclick();
   const [system, mic] = run('captureInputs');
@@ -315,6 +478,166 @@ test('全自动双路保留重复转写，只回答一次；候选人作答后�
   const duplicate = elements.get('segments').children[2].children.at(-1);
   assert.match(duplicate.children[0].textContent, /手动再问/);
   assert.equal(duplicate.children[1].hidden, false);
+});
+
+async function codexInterview(t) {
+  const { interviewerSegment } = require('../src/local-session.cjs');
+  const calls = [];
+  let next, onAnswer;
+  const { context, elements } = await workspace({
+    onAnswer(callback) { onAnswer = callback; },
+    async transcribe(_pcm, { speaker, prefix }) {
+      return { text: next, ...(speaker === 'interviewer' && interviewerSegment(next, prefix)), elapsedMs: 1 };
+    },
+    async ask(question, { id }) { calls.push({ question, id, time: Date.now() }); return { started: true }; },
+    async stopAnswer() {},
+    async warmCloud() {},
+    async resetConversation() { return randomUUID(); },
+  }, true);
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10000 });
+  Object.assign(context, { setTimeout, clearTimeout, performance: { now: () => Date.now() } });
+  const run = code => vm.runInContext(code, context);
+  run("config={practice:{answerSkill:'test'}};answerSkills=[{id:'test',name:'测试'}];" +
+    "showBusiness({local:true,interview:{interview_session_id:'auto'}});captureSource='dual-auto';" +
+    "$('codex-model').options=[{}];renderCloud({enabled:true,provider:'codex',service:'本机 Codex',model:'test'});");
+  const auto = elements.get('auto-ask');
+  auto.checked = true;
+  await auto.onchange();
+  async function speak(text, role = 'interviewer') {
+    next = text;
+    run(role === 'interviewer' ? "newSegment(new ArrayBuffer(3200),'system','interviewer',1200)"
+      : "newSegment(new ArrayBuffer(3200),'microphone','candidate',1200)");
+    await run("transcriptionQueues.get('dual')");
+    return elements.get('segments').children[0].children.at(-1).children;
+  }
+  const finish = (event = { type: 'done' }) => onAnswer({ id: calls.at(-1).id, ...event });
+  return { speak, calls, finish, auto, elements };
+}
+
+test('原 60 条逐条重放，使用本地判断和实际工作台提交路径，等待或忽略的片段不会延迟补发', async t => {
+  const samples = require('./fixtures/interview-intent.json');
+  const { interviewIntent } = require('../src/local-session.cjs');
+  const { speak, calls, finish } = await codexInterview(t);
+  for (const [expected, text] of samples) {
+    assert.equal(interviewIntent(text), expected, text);
+    const before = calls.length;
+    await speak(text);
+    if (expected === 'answer') finish();
+    t.mock.timers.tick(10000); // Isolate utterances just like the baseline.
+    assert.equal(calls.length - before, Number(expected === 'answer'), text);
+  }
+  assert.equal(samples.length, 60);
+  assert.equal(calls.length, 27);
+});
+
+test('Codex 首题立即发，半句拼接、同题补充合并、跨题去重，上一题结束且距发起满 3 秒才发下一题', async t => {
+  const { speak, calls, finish, elements } = await codexInterview(t);
+  await speak('假如主库宕机，');
+  assert.equal(calls.length, 0);
+  await speak('怎么继续提供服务？');
+  assert.equal(calls[0].question, '假如主库宕机，\n怎么继续提供服务？');
+  await speak('能介绍一下你的实习吗？');
+  await speak('再具体一点。');
+  await speak('数据库索引为什么能加快查询？');
+  await speak('请问，能介绍一下你的实习吗？');
+  assert.equal(calls.length, 1);
+  assert.match(elements.get('queue-status').textContent, /等待回答 2 条/);
+  t.mock.timers.tick(500);
+  finish();
+  t.mock.timers.tick(2499);
+  assert.equal(calls.length, 1);
+  t.mock.timers.tick(1);
+  assert.equal(calls[1].question, '能介绍一下你的实习吗？\n再具体一点。');
+  assert.equal(calls[1].time - calls[0].time, 3000);
+  t.mock.timers.tick(6500);
+  assert.equal(calls.length, 2, '收到开始回执不代表流式生成已结束');
+  finish();
+  assert.equal(calls[2].question, '数据库索引为什么能加快查询？');
+  await speak('你是说索引的结构吗？', 'candidate');
+  await speak('数据库索引为什么能加快查询？');
+  finish();
+  t.mock.timers.tick(3000);
+  assert.equal(calls.length, 4, '候选人插话后允许追问');
+});
+
+test('同一句的提问词可以在前半段，换人、换题或清空前文后不再拼接', async t => {
+  const { speak, calls, finish, elements } = await codexInterview(t);
+  await speak('能不能把刚才的，');
+  await speak('架构图画出来。');
+  assert.equal(calls[0].question, '能不能把刚才的，\n架构图画出来。');
+  finish();
+  t.mock.timers.tick(3100);
+  await speak('假设只有一台机器，');
+  await speak('下一个问题，如何保证消息顺序？');
+  assert.equal(calls[1].question, '下一个问题，如何保证消息顺序？');
+  finish();
+  await speak('能不能把之前的，');
+  await speak('可以。', 'candidate');
+  await speak('流程画出来。');
+  await speak('能不能把之前的，');
+  await elements.get('conversation-clear').onclick();
+  await speak('流程画出来。');
+  t.mock.timers.tick(15000);
+  assert.equal(calls.length, 2);
+});
+
+test('Codex 等候期间可取消单题、关闭自动回答、清空上下文或停止，均不补发', async t => {
+  const { speak, calls, finish, auto, elements } = await codexInterview(t);
+  await speak('介绍一下你的项目。');
+  finish();
+  const [, cancel] = await speak('说说压测结果。');
+  assert.equal(cancel.textContent, '取消排队');
+  cancel.onclick();
+  assert.equal(cancel.textContent, '用这句提问');
+  await speak('如何重试？');
+  auto.checked = false;
+  auto.onchange();
+  auto.checked = true;
+  await auto.onchange();
+  await speak('缓存放在哪？');
+  await elements.get('conversation-clear').onclick();
+  await speak('怎么回滚？');
+  elements.get('stop-answer').onclick();
+  t.mock.timers.tick(15000);
+  assert.equal(calls.length, 1);
+  assert.equal(elements.get('stop-answer').disabled, true);
+  assert.equal(elements.get('queue-status').textContent, '没有等待中的任务');
+});
+
+test('Codex 在自动问题等待时先处理手动提问，手动结束后仍按间隔提交待发问题', async t => {
+  const { speak, calls, finish } = await codexInterview(t);
+  await speak('请介绍一下项目。');
+  await speak('缓存如何更新？');
+  const [, manual] = await speak('说得深一点。');
+  manual.onclick();
+  assert.equal(calls.length, 1);
+  finish();
+  assert.equal(calls[1].question, '说得深一点。');
+  finish();
+  t.mock.timers.tick(2999);
+  assert.equal(calls.length, 2);
+  t.mock.timers.tick(1);
+  assert.equal(calls[2].question, '缓存如何更新？');
+});
+
+test('Codex 明确限流后取消积压问题，继续双路转写，不自动重试；恢复后只发新题', async t => {
+  const { speak, calls, finish, auto, elements } = await codexInterview(t);
+  await speak('谈谈你的项目。');
+  await speak('怎么部署？');
+  finish({ type: 'error', code: 'CODEX_LIMIT', message: '额度不足' });
+  assert.equal(auto.checked, false);
+  await speak('把刚才的架构图解释一下。');
+  await speak('可以。', 'candidate');
+  t.mock.timers.tick(30000);
+  assert.equal(elements.get('segments').children.length, 4);
+  assert.equal(calls.length, 1);
+  auto.checked = true;
+  await auto.onchange();
+  await speak('为什么选这个？');
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].question, '为什么选这个？');
+  finish({ type: 'error', message: '网络故障' });
+  assert.equal(auto.checked, true);
 });
 
 test('双路明确关闭连续对话后，切换自动回答或 G 手动模式不会重新开启麦克风上下文', async () => {

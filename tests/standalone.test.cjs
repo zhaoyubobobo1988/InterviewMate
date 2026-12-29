@@ -14,7 +14,7 @@ const { LocalMaterials, MATERIAL_EXTENSIONS } = require('../src/local-materials.
 const { LOCAL_PROFILE, InterviewRecords } = require('../src/interview-records.cjs');
 const { AsrProcess } = require('../src/asr-process.cjs');
 const { analyze, analysisInput } = require('../src/interview-analysis.cjs');
-const { installModel } = require('../src/model-installer.cjs');
+const { installModel, installSmartTurn } = require('../src/model-installer.cjs');
 
 const input = {
   baseUrl: 'https://test-space.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
@@ -360,6 +360,24 @@ test('随题发送本场前文只用一次请求，资料和当前问题保持�
   assert.deepEqual(session.beginTurn(id, '3', '后续问题').history, []);
 });
 
+test('面试官更换指令、自问自答或转述时，结合后续分句判断，避免整句误拦', () => {
+  const pairs = [
+    ['我们刚才讨论过怎么限流了，那怎么做降级？', '我们刚才讨论过怎么限流了，下面换个话题。'],
+    ['我还在想，为什么你们没有用分布式锁？', '我之前问过别人为什么选分布式锁，每个人的理由都不同。'],
+    ['不用讲项目背景，直接说说你写了哪些模块。', '不用讲项目背景，我已经看过你的简历了。'],
+    ['不用回答第一问了，第二问你的思路是什么？', '第一问是什么来着？算了，不用回答了。'],
+    ['先别说结论，能讲一下你的推导过程吗？', '先别说结论，等我把题说完。'],
+    ['你会怎么验证这个假设', '我先给你一个假设，'],
+    ['为什么不用再做一次去重？', '为什么不用再做一次去重？因为上游已经去重了。'],
+    ['屏幕共享这块，怎么降低端到端延迟？', '可以帮我共享一下你的屏幕吗？'],
+    ['我们的麦克风降噪应该怎么设计？', '你那边麦克风现在正常吗？'],
+  ];
+  for (const [question, remark] of pairs) {
+    assert.equal(isInterviewQuestion(question), true, question);
+    assert.equal(isInterviewQuestion(remark), false, remark);
+  }
+});
+
 test('面试官发言在本机判断提问，包含无问号的要求、短追问和英语', () => {
   const prompts = [
     '请简单介绍一下你自己。', '麻烦举个例子', '嗯，好的。为什么这样选？',
@@ -381,6 +399,15 @@ test('面试官发言在本机判断提问，包含无问号的要求、短追�
   ];
   for (const text of prompts) assert.equal(isInterviewQuestion(text), true, text);
   for (const text of remarks) assert.equal(isInterviewQuestion(text), false, text);
+});
+
+test('Smart Turn 首次启用校验下载的权重，拒绝损坏内容', async t => {
+  const root = await temporary(t);
+  await assert.rejects(installSmartTurn(root, async url => {
+    assert.equal(new URL(url).hostname, 'huggingface.co');
+    return new Response('invalid');
+  }), /校验失败/);
+  assert.deepEqual(await fs.readdir(root), []);
 });
 
 test('本机预识别仅复用同一段完整语音和相同热词，候选人发言不使用面试官的结果', async () => {

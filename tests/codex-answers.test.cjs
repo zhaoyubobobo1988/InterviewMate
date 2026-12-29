@@ -106,6 +106,27 @@ test('Codex 每题隔离，双路前文与 Markdown 随题发送，只透传回�
   assert.equal(requests.at(-1).method, 'thread/unsubscribe');
 });
 
+test('Codex 只把额度和限流错误传给工作台暂停队列；不展示原始错误内容', async t => {
+  const { cloud, child, notify } = await setup(t);
+  await cloud.configure(selected);
+  for (const [info, limited] of [
+    ['usageLimitExceeded', true], ['rateLimitExceeded', true],
+    [{ responseTooManyFailedAttempts: { httpStatusCode: 429 } }, true], ['serverOverloaded', false],
+  ]) {
+    const next = once(child, 'turn');
+    const reply = cloud.answer(context, '说说你的经历', () => {}, new AbortController().signal);
+    const [{ threadId }] = await next;
+    const error = { codexErrorInfo: info, message: 'private details' };
+    if (info === 'usageLimitExceeded') notify('error', threadId, { error, willRetry: false });
+    notify('turn/completed', threadId, { turn: { status: 'failed', error: info === 'usageLimitExceeded' ? null : error } });
+    await assert.rejects(reply, failure => {
+      assert.equal(failure.code === 'CODEX_LIMIT', limited);
+      assert.doesNotMatch(failure.message, /private/);
+      return true;
+    });
+  }
+});
+
 test('自主检索只允许当前会话在提供的资料内查询一次，返回输入用量', async t => {
   const { codex, child, send, requests, notify } = await setup(t);
   const { buildSearch } = require('../src/material-search.cjs');

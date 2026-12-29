@@ -6,6 +6,15 @@ const { promisify } = require('node:util');
 
 const DISCONNECTED = '本机 Codex 已断开，请检查 Codex 版本和配置，再刷新模型';
 const LOGIN_REQUIRED = '请先在本机 Codex 使用 ChatGPT 账号登录，再刷新模型';
+function codexError(info, message) {
+  // Only explicit quota and rate-limit signals should suspend automatic answers.
+  if (info === 'usageLimitExceeded' || info === 'rateLimitExceeded' || info === 'sessionBudgetExceeded' ||
+      info === 429 || (typeof info === 'object' && info && Object.values(info).some(value => value?.httpStatusCode === 429))) {
+    return Object.assign(new Error('Codex 请求过于频繁或额度已用完，请稍后手动重试'), { code: 'CODEX_LIMIT' });
+  }
+  return new Error(message);
+}
+
 const SEARCH_KNOWLEDGE = {
   type: 'function', name: 'search_knowledge', deferLoading: false,
   description: '仅检索本题授权的资料，用精炼关键词保留案例编号和指标。返回最多四段原文和来源编号。',
@@ -106,7 +115,7 @@ class CodexConnection {
   receive({ method, id, params, result, error }) {
     if (!method) {
       const entry = this.pending.get(id);
-      if (error) entry?.reject(new Error('Codex 请求失败（' + entry.method + '），请检查登录、额度和版本'));
+      if (error) entry?.reject(codexError(error.data?.codexErrorInfo ?? error.code, 'Codex 请求失败（' + entry.method + '），请检查登录、额度和版本'));
       else entry?.resolve(result);
       return;
     }
@@ -135,6 +144,7 @@ class CodexConnection {
       return;
     }
     if (!active) return;
+    if (method === 'error' && !params.willRetry) active.failure = params.error?.codexErrorInfo;
     if (method === 'thread/tokenUsage/updated') active.onUsage?.(params.tokenUsage.total);
     if (method === 'item/started' && params.item?.type === 'agentMessage') {
       active.commentary = params.item.phase === 'commentary';
@@ -145,7 +155,7 @@ class CodexConnection {
     }
     if (method === 'turn/completed') {
       if (params.turn?.status !== 'completed') {
-        active.reject(new Error('Codex 回答未完成，请检查登录状态、可用额度和网络'));
+        active.reject(codexError(params.turn?.error?.codexErrorInfo ?? active.failure, 'Codex 回答未完成，请检查登录状态、可用额度和网络'));
       } else if (!active.hasText) active.reject(new Error('Codex 未返回回答正文'));
       else active.resolve();
     }

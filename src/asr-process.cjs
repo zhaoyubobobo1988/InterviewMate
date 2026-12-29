@@ -1,15 +1,12 @@
 const path = require('node:path');
 const { MODEL_DIRECTORY } = require('./local-asr.cjs');
 
-class AsrProcess {
-  constructor(utilityProcess, resources, modulesRoot) {
-    const directory = path.join(resources, 'standalone-models', MODEL_DIRECTORY);
-    const binding = path.join(modulesRoot, 'node_modules', 'sherpa-onnx-node');
+// Run endpoint detection and transcription in independent native processes.
+class AudioProcess {
+  constructor(worker) {
+    this.worker = worker;
     this.pending = new Map();
     this.nextId = 0;
-    this.worker = utilityProcess.fork(path.join(__dirname, 'asr-worker.cjs'), [directory, binding], {
-      serviceName: 'InterviewMate · Qwen3-ASR',
-    });
     const startup = Promise.withResolvers();
     this.ready = startup.promise;
     this.worker.on('message', ({ id, result, error }) => {
@@ -32,6 +29,32 @@ class AsrProcess {
     });
   }
 
+  async request(data, signal) {
+    if (this.error) throw new Error(this.error);
+    const id = ++this.nextId;
+    const task = Promise.withResolvers();
+    this.pending.set(id, task);
+    const abort = () => task.reject(signal.reason);
+    signal?.addEventListener('abort', abort, { once: true });
+    try {
+      this.worker.postMessage({ id, ...data });
+      return await task.promise;
+    } finally {
+      this.pending.delete(id);
+      signal?.removeEventListener('abort', abort);
+    }
+  }
+}
+
+class AsrProcess extends AudioProcess {
+  constructor(utilityProcess, resources, modulesRoot) {
+    const directory = path.join(resources, 'standalone-models', MODEL_DIRECTORY);
+    const binding = path.join(modulesRoot, 'node_modules', 'sherpa-onnx-node');
+    super(utilityProcess.fork(path.join(__dirname, 'asr-worker.cjs'), [directory, binding], {
+      serviceName: 'InterviewMate · Qwen3-ASR',
+    }));
+  }
+
   prime(pcm, hotwords) {
     if (this.pending.size) return;
     const controller = new AbortController();
@@ -48,7 +71,6 @@ class AsrProcess {
   async transcribe(pcm, hotwords, signal, usePreview = false) {
     await this.ready;
     signal.throwIfAborted();
-    if (this.error) throw new Error(this.error);
     if (usePreview && this.preview) {
       const preview = this.preview;
       this.preview = undefined;
@@ -59,19 +81,16 @@ class AsrProcess {
         return value;
       }
     }
-    const id = ++this.nextId;
-    const task = Promise.withResolvers();
-    this.pending.set(id, task);
-    const abort = () => task.reject(signal.reason);
-    signal.addEventListener('abort', abort, { once: true });
-    try {
-      this.worker.postMessage({ id, pcm, hotwords });
-      return await task.promise;
-    } finally {
-      this.pending.delete(id);
-      signal.removeEventListener('abort', abort);
-    }
+    return this.request({ pcm, hotwords }, signal);
   }
 }
 
-module.exports = { AsrProcess };
+class SmartTurnProcess extends AudioProcess {
+  constructor(utilityProcess, file, modulesRoot) {
+    super(utilityProcess.fork(path.join(__dirname, 'smart-turn-worker.cjs'), [file, modulesRoot], {
+      serviceName: 'InterviewMate · Smart Turn',
+    }));
+  }
+}
+
+module.exports = { AsrProcess, SmartTurnProcess };

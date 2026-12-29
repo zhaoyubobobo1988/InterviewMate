@@ -14,3 +14,11 @@ ONNX Runtime by Microsoft Corporation
 https://github.com/microsoft/onnxruntime
 MIT License (onnxruntime-LICENSE.txt)
 Additional third-party notices are in onnxruntime-ThirdPartyNotices.txt.
+
+Smart Turn v3.2 CPU by Daily and the Pipecat contributors (optional download)
+https://huggingface.co/pipecat-ai/smart-turn-v3
+BSD 2-Clause License (smart-turn-LICENSE.txt)
+
+@timstewartj/smart-turn by Tim Stewart
+https://www.npmjs.com/package/@timstewartj/smart-turn
+MIT License (node_modules/@timstewartj/smart-turn/LICENSE)

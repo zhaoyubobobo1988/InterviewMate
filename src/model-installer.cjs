@@ -56,4 +56,28 @@ async function installModel(parent, { file, signal, progress = () => {}, request
   }
 }
 
-module.exports = { installModel };
+const TURN_FILE = 'smart-turn-v3.2-cpu.onnx';
+const TURN_URL = 'https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/f766f81d3cfdf7737ac64aad813d91bbfd56bf93/' + TURN_FILE;
+const TURN_SHA256 = '2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f';
+
+async function installSmartTurn(parent, request = fetch) {
+  const file = path.join(parent, TURN_FILE);
+  const installed = existsSync(file);
+  let bytes;
+  if (installed) bytes = await fs.readFile(file);
+  else {
+    const response = await request(TURN_URL, { signal: AbortSignal.timeout(60000) });
+    if (!response.ok) throw new Error('Smart Turn 下载失败，HTTP ' + response.status);
+    bytes = Buffer.from(await response.arrayBuffer());
+  }
+  if (createHash('sha256').update(bytes).digest('hex') !== TURN_SHA256) throw new Error('Smart Turn 模型校验失败');
+  if (!installed) {
+    await fs.mkdir(parent, { recursive: true });
+    const temp = file + '.tmp';
+    await fs.writeFile(temp, bytes);
+    await fs.rename(temp, file);
+  }
+  return file;
+}
+
+module.exports = { installModel, installSmartTurn };

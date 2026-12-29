@@ -10,24 +10,41 @@ class SpeechSegmenter {
     if (!this.longAudioMode && !this.frames.length && !speech) { this.preRoll.push(pcm); if (this.preRoll.length > 2) this.preRoll.shift(); return; }
     if (!this.frames.length) { this.frames = this.preRoll; this.preRoll = []; }
     this.frames.push(pcm);
-    if (speech) { this.voiced++; this.silence = 0; this.preview = undefined; } else this.silence += 100;
-    // Overlap local ASR with endpoint detection. Resumed speech invalidates the preview.
-    if (this.options.onPreview && !this.longAudioMode && this.voiced >= 2 && this.silence === 400 && this.frames.length <= 280) {
-      this.preview = this.pcm();
-      this.options.onPreview(this.preview);
+    if (speech) {
+      this.voiced++; this.silence = 0;
+      this.preview = this.pause = undefined;
+    } else this.silence += 100;
+    // One prediction per pause, in parallel with Qwen. A late result can
+    // only update its own pause, never a later utterance or the other mic.
+    if (!this.longAudioMode && this.voiced >= 2 && this.silence === 400) {
+      if (this.options.onPreview && this.frames.length <= 280) {
+        this.preview = this.pcm();
+        this.options.onPreview(this.preview);
+      }
+      if (this.options.predictTurn) {
+        const pause = this.pause = {};
+        const tail = this.pcm(this.frames.slice(-80));
+        this.options.predictTurn(tail).then(probability => {
+          if (probability > 0.9) pause.delay = 800;
+          else if (probability <= 0.5) pause.delay = Math.max(1800, this.options.silenceMs);
+        }, error => {
+          if (this.pause === pause) this.options.onTurnError(error);
+        });
+      }
     }
-    if (!this.longAudioMode && (this.silence >= this.options.silenceMs || this.frames.length >= (this.options.maxFrames ?? 280))) this.flush();
+    const end = this.silence >= (this.pause?.delay ?? this.options.silenceMs) && !this.options.deferEnd?.(this.silence);
+    if (!this.longAudioMode && (end || this.frames.length >= (this.options.maxFrames ?? 280))) this.flush();
   }
-  pcm() {
-    const result = new Int16Array(this.frames.length * 1600);
-    this.frames.forEach((frame, index) => result.set(frame, index * 1600));
+  pcm(frames = this.frames) {
+    const result = new Int16Array(frames.length * 1600);
+    frames.forEach((frame, index) => result.set(frame, index * 1600));
     return result.buffer;
   }
   flush() {
     if (this.frames.length && this.voiced >= 2) {
       this.onSegment(this.preview ?? this.pcm(), this.silence);
     }
-    this.preview = undefined;
+    this.preview = this.pause = undefined;
     this.frames = []; this.voiced = 0; this.silence = 0; this.preRoll = [];
   }
 }
@@ -115,6 +132,7 @@ class AudioCapture {
   async stop({ flush = true } = {}) {
     this.stopping = true; clearTimeout(this.endTimer);
     if (flush) this.segmenter.flush();
+    else this.segmenter.pause = undefined;
     if (this.generator) { this.generator.onended = null; this.generator.stop(); }
     this.stream?.getTracks().forEach(track => track.stop());
     this.worklet?.disconnect();

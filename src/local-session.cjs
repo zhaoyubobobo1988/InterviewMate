@@ -2,37 +2,104 @@ const { randomUUID } = require('node:crypto');
 const { LOCAL_PROFILE } = require('./interview-records.cjs');
 const { buildSearch, excerptForQuestion, lookupTerms } = require('./material-search.cjs');
 
-// ASR punctuation is optional. Accept requests like “介绍一下你自己” as well as questions.
-function isInterviewQuestion(text) {
-  const sentences = text.match(/[^。！？!?\n]+[。！？!?]*/gu) || [];
-  return sentences.some(sentence => {
+// A pause can end an ASR segment in the middle of a question. Never send a
+// fragment on a timer: the interviewer may still be adding constraints.
+function interviewIntent(text) {
+  const speech = text.trim();
+  const tail = speech.split(/[，,。！？!?；;\n]/u).filter(Boolean).at(-1)?.trim() || '';
+  if (/(?:[，,、：:]|…+|\.{3,})$/u.test(speech) ||
+      /(?:还没(?:说|讲|问)完|别急着?(?:回?答|说)|等我(?:说|讲|问)完|我(?:先|再)?补充(?:一?个|一下)?(?:条件|背景|前提))$/u.test(tail) ||
+      /^(?:我想问的是|我的问题是|我的意思是|就是(?:说)?|比如说|例如|如果|假设|假如|当你)$/u.test(tail) ||
+      (/(?:提到的[那这]个|这类)$/u.test(tail) && !/[？?]$/u.test(speech))) return 'wait';
+
+  let asked = false;
+  for (const sentence of speech.match(/[^。！？!?\n]+[。！？!?]*/gu) || []) {
     const line = sentence.trim();
-    const words = line.replace(/[\s，,。.!！?？、]/gu, '');
-    if (!words || /^(嗯|对|好|好的|行|可以|明白了?|了解了?|知道了?|收到|谢谢|是的|没问题|不错|非常好)+$/u.test(words)) return false;
-    // Don't treat a lead-in, a sound check or the interviewer's own presentation as a question.
-    const request = words.replace(/^(?:嗯|喂|好的?|那|我这边|请问?|你|您|现在|这边|麻烦|可以|能不能|能否?|是否)+/u, '');
-    if (/^(?:稍等|稍微等|等一下|等一会|稍候)/u.test(request) && !/[，,]/u.test(line)) return false;
-    if (/^(?:听得?(?:到|见|清楚?)|看得?(?:到|见|清楚?))(?:我|的|声音|说话|讲话|屏幕|画面|共享|了|吗|么|吧|啊)*$/u.test(request)) return false;
-    if (/^(?:can|could) you (?:hear|see) (?:me|my screen)(?: clearly| now)?[?？. ]*$/i.test(line)) return false;
-    if (/^(?:在吗|开始了?吗|准备好了?吗|了?吗|声音(?:正常|清楚|可以)吗|没问题了?吧|明白了吗|还有人在吗)$/u.test(request)) return false;
-    if (/^(?:把|将)?(?:你的)?(?:摄像头|麦克风|屏幕|声音|视频)(?:开|关|调|共享|打开|关闭|切换|有点|太|能听到|能看见|清楚|正常)(?:大|小|一点|一下|了|吗|吧|可以吗|好吗)*$/u.test(request)) return false;
-    if (/^(?:先|把)*(?:共享|打开|关闭|关掉|开|关)(?:一下|下|你的|您的|个)?(?:屏幕|麦克风|摄像头|视频)(?:吗|吧|可以吗|好吗|一下|就行)*$/u.test(request)) return false;
-    if (/^(?:好的?|那|嗯)*(?:接下来|下面|我们|咱们|今天)+(?:先|再|就)*(?:聊一?聊|聊一下|说一?说|讲一?讲|来聊|谈一?谈)(?:你的)?(?:项目|项目经历|流程|工作经历|技术|基础知识|下一题)$/u.test(words)) return false;
-    if (/^(?:我|我们|咱们)(?:刚才|之前|已经|刚刚|也)*(?:说过|提到过|聊过|问过|了解了)(?:你|您|这个|有关).+(?:了|的问题|的情况)$/u.test(words) && !/[?？]/u.test(line)) return false;
-    if (/^(?:ok(?:ay)?[, ]*|hi[, ]*)?(?:are you (?:there|ready)|can we (?:start|begin)|(?:can|could|would) you (?:please )?(?:share your screen|turn on your camera))\b/i.test(line)) return false;
-    if (/^(?:那|我|我们|这边|还|再|想|先|来|就|有)*(?:问一下|问个问题|问一个问题|下一个问题|还有一个问题|了解一下)$/u.test(words)) return false;
-    if (/^(?:嗯|好|那|接下来|下面)*(?:我|我们)(?:这边|先|再|简单|给你|给大家|来|会)*(?:介绍|讲|说|解释|分享|演示)/u.test(words) && !/[?？]/u.test(line)) return false;
-    if (/[?？]/u.test(line)) return true;
-    if (/(?:为什么|为啥|为何|怎么|怎样|如何|什么|哪(?!怕)|多少|多长|多久|几次|是否|能否|可否|有没有|能不能|可不可以|会不会|是不是|要不要|对不对|有何|啥)/u.test(words)) return true;
-    if (/(?:吗|么|呢|对吧|是吧|行不行)$/u.test(words)) return true;
-    if (/(?:几[个台种年人条层步倍天家项]|多[大高快远]|有没用过|用没用过|展开讲|说下|讲下|解释下|举例说明|给(?:我|我们)举|来个例子)/u.test(words) &&
-        /^(?:你|您|那|这|能|请|再|具体|大概|简单|麻烦|一共|总共|当时|项目|分别|给|说|讲|举|解释|展开)/u.test(words)) return true;
-    if (/^(?:请|麻烦|再|你|您|简单|具体|详细)*(?:讲述|举例|举个|阐述|对比|概括|分析下|设计下|介绍下|演示一下|复盘一下|补充一下|展开一点|说来听听)/u.test(words)) return true;
-    if (/^(?:那)?(?:你|您).{1,36}还是.{1,36}$/u.test(words)) return true;
-    if (/(?:自我介绍|项目介绍|介绍一下|介绍下|说说|说一下|说一说|讲讲|讲一讲|讲一下|聊聊|谈谈|谈一下|举一?个例子|展开说|详细说|解释一下|描述一下|分析一下|比较一下|设计一下|写一下|手写|请只?回答|我想了解)/u.test(words)) return true;
-    if (/(?:请|麻烦|能否|你来|你能|你先)(?:你|您|再|简单|具体|详细|直接|来)*(?:介绍|讲|谈|说|聊|举|解释|描述|分析|比较|设计|写|回答|给出|列举|总结|评价|实现)/u.test(words)) return true;
-    return /^(?:please\s+)?(?:what|why|when|where|which|who|how|(?:can|could|would|did|do|are|have|were|will|should)\s+you|tell (?:me|us)|explain|describe|walk (?:me|us) through|give (?:me|us)|introduce yourself|compare|design|outline|implement)\b/i.test(line);
-  });
+    const clauses = line.split(/[，,；;]/u).map(part => part.replace(/\s/gu, ''));
+    const first = clauses[0], last = clauses.at(-1);
+    // A cancellation or the interviewer's own answer can withdraw a question.
+    // Never veto a new request just because the introduction was a remark.
+    if (withdrawn(last)) { asked = false; continue; }
+    const selfAnswer = /^(?:其实|这个问题)?(?:我(?:来|先)(?:告诉|解释|回答)|后来(?:我们)?发现|原因是|答案是|因为|主要是(?:因为|为了))/u.test(first);
+    const closed = selfAnswer || withdrawn(first);
+    if (closed) asked = false;
+    if (closed || narration(first)) {
+      // Prefer an explicit request, even with a trailing format instruction.
+      const rest = clauses.slice(1);
+      const target = rest.find(part => /^(?:那|所以|现在)*(?:请|麻烦|你|您|能否|能不能)/u.test(part)) || last;
+      if (rest.length && !narration(target) && requestsAnswer(target)) asked = true;
+    } else if (requestsAnswer(line, clauses.length > 1 ? first : '')) asked = true;
+  }
+  if (asked) return 'answer';
+  if (/^(?:那|先|我们|现在)*(?:如果|假如|假设|假定|比如|比方说|考虑这样一个场景)/u.test(speech)) return 'wait';
+  return 'ignore';
+}
+
+function isInterviewQuestion(text) {
+  return interviewIntent(text) === 'answer';
+}
+
+// Re-evaluate the whole question: the final fragment may only contain the
+// object of an earlier request, e.g. “能不能把刚才的……” + “流程画出来”。
+function interviewerSegment(text, prefix) {
+  const current = text.trim();
+  const newTopic = /^(?:换个|换一[个道]|下一[个道]|另外一[个道])(?:问题|话题|题)/u.test(current);
+  const joined = prefix && !newTopic && !current.startsWith(prefix);
+  const question = joined ? prefix + '\n' + current : current;
+  const intent = interviewIntent(question);
+  return { ...(joined && { combined: question }), isQuestion: intent === 'answer', unfinished: intent === 'wait' };
+}
+
+function withdrawn(clause) {
+  return /^(?:算了|那|这题|这个问题|我们|直接)*(?:(?:不用|不需要|无需|先别)(?:再)?(?:回?答|讲|说|解释)|跳过|先放一边)/u.test(clause);
+}
+
+function narration(first) {
+  if (/[?？]/u.test(first) && /[你您]/u.test(first)) return false;
+  if (/^(?:那|刚才|之前|当时|后来|等|让|先|我们|我|也|在|还)*(?:(?:跟|和|与|向).{1,12})?(?:想过|在想|问过|讨论过|聊过|提到过|讨论的是|想想|想一下)/u.test(first)) return true;
+  if (/[?？]/u.test(first)) return false;
+  return /^(?:嗯|好|那|这里|接下来|下面)*(?:我们?|之后|稍后)(?:这边|先|再|简单|详细|给你|给大家|来|会)*(?:介绍|讲|说|解释|分享|演示|聊|谈|从|把)/u.test(first) ||
+    /^(?:这就是我们|我们?(?:也)?不(?:知道|清楚)|你刚(?:刚|才)说的.+我(?:明白|理解)了)/u.test(first);
+}
+
+// ASR punctuation is optional. Accept requests like “介绍一下你自己” as well as questions.
+function requestsAnswer(line, lead) {
+  const words = line.replace(/[\s，,。.!！?？、]/gu, '');
+  if (!words || /^(嗯|对|好|好的|行|可以|明白了?|了解了?|知道了?|收到|谢谢|是的|没问题|不错|非常好)+$/u.test(words)) return false;
+  // Don't treat a lead-in, a sound check or the interviewer's own presentation as a question.
+  const request = words.replace(/^(?:嗯|喂|好的?|那边|那|我这边|请问?|你好|你|您|现在|这边|帮我|麻烦|可以|能不能|能否?|是否|方便|先)+/u, '');
+  if (/^(?:稍等|稍微等|等一下|等一会|稍候)/u.test(request) && !/[，,]/u.test(line)) return false;
+  if (/^(?:听得?(?:到|见|清楚?)|看得?(?:到|见|清楚?))(?:我|的|声音|说话|讲话|屏幕|画面|共享|了|吗|么|吧|啊)*$/u.test(request)) return false;
+  if (/^(?:can|could) you (?:hear|see) (?:me|my screen)(?: clearly| now)?[?？. ]*$/i.test(line)) return false;
+  if (/^(?:在吗|开始了?吗|准备好了?吗|了?吗|声音(?:正常|清楚|清晰|可以)吗|没问题了?吧|明白了吗|还有人在吗)$/u.test(request)) return false;
+  if (/^(?:把|将)?(?:你的)?(?:摄像头|麦克风|屏幕|声音|视频)(?:现在)?(?:开|关|调|共享|打开|关闭|切换|有点|太|能听到|能看见|清楚|正常)(?:大|小|一点|一下|了|吗|吧|可以吗|好吗)*$/u.test(request)) return false;
+  if (/^(?:先|把)*(?:共享|打开|关闭|关掉|开|关)(?:一下|下|个)?(?:你的|您的)?(?:屏幕|麦克风|摄像头|视频)(?:吗|吧|可以吗|好吗|一下|就行)*$/u.test(request)) return false;
+  if (/^(?:好的?|那|嗯)*(?:接下来|下面|我们|咱们|今天)+(?:先|再|就)*(?:聊一?聊|聊一下|说一?说|讲一?讲|来聊|谈一?谈)(?:你的)?(?:项目|项目经历|流程|工作经历|技术|基础知识|下一题)$/u.test(words)) return false;
+  if (/^(?:ok(?:ay)?[, ]*|hi[, ]*)?(?:are you (?:there|ready)|can we (?:start|begin)|(?:can|could|would) you (?:please )?(?:share your screen|turn on your camera))\b/i.test(line)) return false;
+  if (/^(?:那|我|我们|这边|还|再|想|先|来|就|有)*(?:问一下|问个问题|问一个问题|下一个问题|还有一个问题|了解一下)$/u.test(words)) return false;
+  if (/[?？]/u.test(line)) return true;
+  if (/(?:为什么|为啥|为何|怎么|怎样|如何|什么|哪(?!怕)|多少|多长|多久|几次|是否|能否|可否|有没有|能不能|可不可以|会不会|是不是|要不要|对不对|有何|啥)/u.test(words)) return true;
+  if (/(?:吗|么|呢|对吧|是吧|行不行)$/u.test(words)) return true;
+  if (shortRequest(words) || (lead && shortRequest(lead))) return true;
+  if (/(?:几[个台种年人条层步倍天家项]|多[大高快远]|有没用过|用没用过|展开讲|说下|讲下|解释下|举例说明|给(?:我|我们)举|来个例子)/u.test(words) &&
+      /^(?:你|您|那|这|能|请|再|具体|大概|简单|麻烦|一共|总共|当时|项目|分别|给|说|讲|举|解释|展开)/u.test(words)) return true;
+  if (/^(?:请|麻烦|再|你|您|简单|具体|详细)*(?:讲述|举例|举个|阐述|对比|概括|分析下|设计下|介绍下|演示一下|复盘一下|补充一下|展开一点|说来听听)/u.test(words)) return true;
+  if (/^(?:那)?(?:你|您).{1,36}还是.{1,36}$/u.test(words)) return true;
+  if (/(?:自我介绍|项目介绍|介绍一下|介绍下|说说|说一下|说一说|讲讲|讲一讲|讲一下|聊聊|谈谈|谈一下|举一?个例子|展开说|详细说|解释一下|描述一下|分析一下|比较一下|设计一下|写一下|手写|请只?回答|我想了解)/u.test(words)) return true;
+  if (/(?:请|麻烦|能否|你来|你能|你先)(?:你|您|再|简单|具体|详细|直接|来)*(?:介绍|讲|谈|说|聊|举|解释|描述|分析|比较|设计|写|回答|给出|列举|总结|评价|实现)/u.test(words)) return true;
+  return /^(?:please\s+)?(?:what|why|when|where|which|who|how|(?:can|could|would|did|do|are|have|were|will|should)\s+you|tell (?:me|us)|explain|describe|walk (?:me|us) through|give (?:me|us)|introduce yourself|compare|design|outline|implement)\b/i.test(line);
+}
+
+// Short imperatives without a question word.
+function shortRequest(words) {
+  const command = words.replace(/^(?:那|好|请|麻烦|你|您|先|再|也|就)+/u, '');
+  if (/^(?:这个|这点|这部分|这一块|这里|这方面|这一步|能|再|说得|讲得|讲|说|稍微|更)*(?:具体|详细|深入|清楚)(?:一?点儿?|一?些)(?:吧|好吗)?$/u.test(command)) return true;
+  if (/^(?:把.{1,40}|这(?:个|点|部分|一块|里|方面|一步))?(?:也|再|具体|详细)*(?:展开|补充|细讲|细说|解释|说明|对比|比较)(?:一?下|一点|些)(?:吧)?$/u.test(command)) return true;
+  if (/^(?:带|给|帮)(?:我|我们|大家)(?:过|走|捋|梳理|演示|讲|说)一(?:遍|下|个)/u.test(command)) return true;
+  if (/^(?:把|将).+(?:过|走|演示|捋)一遍(?:吧)?$/u.test(command) || /[你您](?:再)?(?:说|讲|解释)一遍/u.test(command)) return true;
+  if (/^(?:挑|选|找).+(?:讲|说|谈|分析|介绍)(?:一?下|讲|说|谈|吧)?$/u.test(command) ||
+      /^从.+(?:开始吧|(?:开始[讲说谈]|说起|讲起|谈起)吧?)$/u.test(command)) return true;
+  return false;
 }
 
 // Keep both ends: long spoken questions often put the actual request at the end.
@@ -179,4 +246,4 @@ class LocalSession {
   }
 }
 
-module.exports = { LocalSession, isInterviewQuestion };
+module.exports = { LocalSession, isInterviewQuestion, interviewIntent, interviewerSegment };

@@ -2,10 +2,14 @@ const $ = id => document.getElementById(id);
 const standalone = window.location?.search === '?standalone';
 let cloudEnabled = false;
 let activeService;
+let codexEnabled = false;
+const CODEX_AUTO_GAP_MS = 3000;
+const SAME_TURN_MS = 8000;
+let codexReadyAt = 0, questionTimer;
 let conversationId;
 let conversationOptOut = false;
 let autoAskRevision = 0;
-let previousAutomatic;
+let automaticTurn;
 if (standalone) {
   document.title = 'InterviewMate · 本机版';
   $('campus-access').hidden = true;
@@ -13,6 +17,7 @@ if (standalone) {
   $('workspace-service-label').textContent = '本机识别 · Qwen3-ASR 0.6B';
   $('dual-auto-source').hidden = false;
   $('source').value = 'dual-auto';
+  $('turn-detector').value = 'smart';
   $('contact-line').hidden = $('update-status').hidden = true;
   $('capture-help').textContent = '全自动双路持续转写系统声音和麦克风，勾选自动回答后只回答面试官的问题。暂停采音可切换到 G 手动模式。建议戴耳机避免串音。';
   $('dual-source').textContent = '双路面试 · G 手动';
@@ -41,6 +46,7 @@ if (window.location?.search === '?local-https-demo') {
 }
 let config, capture, captureSource, captureBusy = false, stopping = false, audioCheck;
 let captureInputs = [];
+let preparingTurn = false, turnReady = false;
 let longAudioMode = false;
 let frameCount = 0, byteCount = 0, segmentCount = 0, lastFrameAt, intervals = [];
 const transcriptionQueues = new Map();
@@ -101,7 +107,7 @@ function languageLabel(code, chinese) {
   return name + (chinese ? ' · 中文对照' : '');
 }
 
-function updateStopButton() { $('stop-answer').disabled = !answering && !automaticAnswers.size; }
+function updateStopButton() { $('stop-answer').disabled = !answering && !automaticAnswers.size && !questionQueue.length; }
 
 function toast(message) { $('toast').textContent = message; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').hidden = true; }, 6500); }
 function showView(name) {
@@ -232,7 +238,10 @@ function showWorkspaceStatus() {
     $('source').disabled = standalone ? businessBusy : !interview || Boolean(endPending);
     if (!standalone && !interview) $('source').value = 'dual';
   }
-  if (standalone) $('import-audio').disabled = !healthy || businessBusy || captureBusy || Boolean(audioCheck);
+  if (standalone) {
+    $('turn-detector').disabled = businessBusy || captureBusy || Boolean(audioCheck);
+    $('import-audio').disabled = !healthy || businessBusy || captureBusy || Boolean(audioCheck);
+  }
 }
 function refreshQuotaBalance() {
   if (!business.username || businessBusy) return;
@@ -253,6 +262,7 @@ async function refreshWorkspaceServices() {
   if (check !== workspaceCheck || business.username !== username) return;
   workspaceServices = services;
   showWorkspaceStatus();
+  if (standalone && services.asr) void prepareTurnDetector();
 }
 function openWorkspace(refreshBalance = true) {
   if (!showView('workspace')) return;
@@ -321,6 +331,7 @@ function showBusiness(value) {
   const signedIn = Boolean(username);
   const sceneEnded = hadInterview && (!interview || hadInterview.interview_session_id !== interview.interview_session_id);
   if (standalone && sceneEnded) {
+    resetAutomaticQuestions();
     conversationOptOut = false;
     renderConversation();
   }
@@ -548,6 +559,12 @@ function showTranscription({ text, meaning, status, ask }, result, id, speaker) 
     ask.setAttribute('aria-describedby', text.id);
     const scene = business.interview?.interview_session_id;
     ask.onclick = () => {
+      const queued = questionQueue.findIndex(entry => entry.id === id && entry.auto);
+      if (queued >= 0) {
+        cancelQueued(questionQueue.splice(queued, 1)[0]);
+        runNextQuestion();
+        return;
+      }
       const card = answerCards.get(id);
       if (standalone && (!card || card.retry)) {
         if (scene !== business.interview?.interview_session_id) return toast('这道题所属的面试已结束');
@@ -558,7 +575,7 @@ function showTranscription({ text, meaning, status, ask }, result, id, speaker) 
           answerCards.delete(id);
         }
       }
-      enqueueQuestion(result.text, result.requestId, id, ask);
+      enqueueQuestion(card?.retry ? card.title.textContent : result.text, result.requestId, id, ask);
     };
     ask.hidden = false;
   }
@@ -586,11 +603,40 @@ function startAutomaticAnswer(id, result) {
   window.workbench.ask(result.text, { id, requestId: result.requestId, ...card.options })
     .catch(error => finishCard(id, { type: 'error', message: error.message }));
 }
+// Only combine adjacent interviewer speech captured with the same permissions.
+// A candidate reply starts a new turn, even if the interviewer repeats a prompt.
+function interviewerTurn(options, at) {
+  if (!automaticTurn || at - automaticTurn.at >= SAME_TURN_MS ||
+      automaticTurn.materialsId !== options.materialsId || automaticTurn.conversationId !== options.conversationId ||
+      automaticTurn.language !== options.language || automaticTurn.chinese !== options.chinese) {
+    automaticTurn = { ...options, seen: new Map(), prefix: '' };
+  }
+  automaticTurn.at = at;
+  return automaticTurn;
+}
+
+function automaticQuestion(turn, result, status) {
+  const question = result.combined ?? result.text.trim();
+  turn.prefix = result.unfinished ? question : '';
+  if (!result.isQuestion) return;
+  const key = question.normalize('NFKC').toLowerCase().replace(/[\s,。!?、:;…]|\.(?!\d)/gu, '')
+    .replace(/^(?:嗯|好的|那请问|请问|我再问一下|再问一遍)+/u, '');
+  if (turn.at - turn.seen.get(key) < SAME_TURN_MS) {
+    status.textContent = '刚刚已提问 · 已保留转写，可手动再问';
+    return;
+  }
+  turn.seen.set(key, turn.at);
+  return question;
+}
+
 function newSegment(pcm, source = captureSource, speaker, silenceMs) {
   const autoDetect = speaker === 'interviewer' && captureSource === 'dual-auto';
   const speechEnd = speaker === 'interviewer' && silenceMs != null ? performance.now() - silenceMs : undefined;
   const card = transcriptCard(source, pcm.byteLength, speaker);
   const { item, text, status } = card;
+  if (speaker && captureSource === 'dual-auto' && silenceMs != null) {
+    item.firstElementChild.textContent += ' · 停顿 ' + silenceMs + ' ms';
+  }
   const blocked = requestBlockReason();
   if (source === 'selftest' || blocked) {
     text.textContent = source === 'selftest' ? '本地分帧与断句自检片段' : '已采集到音频片段';
@@ -615,34 +661,34 @@ function newSegment(pcm, source = captureSource, speaker, silenceMs) {
     const id = crypto.randomUUID();
     if (!standalone && $('auto-ask').checked) openAutomaticAnswer(id, card.ask, options);
     try {
+      const turn = autoDetect && autoRevision === autoAskRevision ? interviewerTurn(options, speechEnd) : undefined;
       const result = await window.workbench.transcribe(pcm, speaker
-        ? { id, speaker, conversationId: options.conversationId, materialsId: options.materialsId } : { id });
+        ? { id, speaker, prefix: turn?.prefix, conversationId: options.conversationId, materialsId: options.materialsId } : { id });
       if (standalone && scene !== business.interview?.interview_session_id) return;
       showTranscription(card, result, id, speaker);
       if (speaker === 'candidate') {
-        if (result.text.trim()) previousAutomatic = undefined;
+        if (result.text.trim()) automaticTurn = undefined;
         return;
       }
       if (autoDetect && result.text.trim()) {
-        status.textContent = (result.isQuestion ? '面试官提问' : '对话记录 · 未自动提问') +
+        status.textContent = (result.isQuestion ? '面试官提问' : result.unfinished ? '问题未说完 · 继续听' : '对话记录 · 未自动提问') +
           ' · 说完→文字约 ' + Math.round(performance.now() - speechEnd) + ' ms';
-        if (!result.isQuestion) return;
       }
-      if (autoRevision === autoAskRevision && $('auto-ask').checked && result.text.trim()) {
-        if (autoDetect) {
-          const key = result.text.normalize('NFKC').toLowerCase().replace(/[\s,。!?、:;…]|\.(?!\d)/gu, '');
-          const last = previousAutomatic;
-          if (last?.scene === scene && last.revision === autoRevision && last.key === key &&
-              last.scope === options.conversationId && last.materials === options.materialsId && speechEnd - last.at < 8000) {
-            status.textContent = '刚刚已提问 · 已保留转写，可手动再问';
-            return;
-          }
-          previousAutomatic = { scene, revision: autoRevision, key, scope: options.conversationId, materials: options.materialsId, at: speechEnd };
-        }
-        openAutomaticAnswer(id, card.ask, options, speechEnd);
+      if (!standalone) {
+        if (business.interview?.interview_session_id === scene) startAutomaticAnswer(id, result);
+        else finishCard(id, { type: 'cancelled', message: '原面试已结束，未提交回答' });
+        return;
       }
-      if (business.interview && business.interview.interview_session_id === scene) startAutomaticAnswer(id, result);
-      else finishCard(id, { type: 'cancelled', message: '原面试已结束，未提交回答' });
+      if (autoRevision !== autoAskRevision || !$('auto-ask').checked || !result.text.trim()) return;
+      const question = turn ? automaticQuestion(turn, result, status) : result.text;
+      if (!question) return;
+      if (codexEnabled) {
+        enqueueCodexQuestion({ question, requestId: result.requestId, id, ask: card.ask, options,
+          auto: { status, label: status.textContent, speechEnd, turn } });
+        return;
+      }
+      openAutomaticAnswer(id, card.ask, options, speechEnd);
+      startAutomaticAnswer(id, { ...result, text: question });
     } catch (error) {
       text.textContent = '识别未完成'; status.textContent = error.message; item.classList.add('failed');
       finishCard(id, { type: 'error', message: error.message });
@@ -658,12 +704,55 @@ function dualInterview() {
 function automaticDual() {
   return standalone && (capture ? captureSource : $('source').value) === 'dual-auto';
 }
+async function prepareTurnDetector() {
+  if (!automaticDual() || $('turn-detector').value !== 'smart' || preparingTurn || turnReady) return;
+  preparingTurn = true;
+  updateAudioMode();
+  try {
+    await window.workbench.prepareSmartTurn();
+    turnReady = true;
+  } catch (error) {
+    if ($('turn-detector').value === 'smart') {
+      $('turn-detector').value = 'silence';
+      toast(error.message + '，继续使用固定静音断句');
+    }
+  } finally {
+    preparingTurn = false;
+    updateAudioMode();
+  }
+  // A first download can finish after capture has already started.
+  if (captureSource === 'dual-auto' && capture) enableSmartTurn(captureInputs);
+}
+function enableSmartTurn(inputs) {
+  if (!turnReady || $('turn-detector').value !== 'smart') return;
+  inputs.forEach(({ options }, index) => {
+    options.predictTurn = pcm => window.workbench.predictTurn(pcm);
+    // Keep a quick reply behind the other speaker's earlier pending pause.
+    options.deferEnd = silence => {
+      const other = inputs[1 - index].segmenter;
+      return other.voiced >= 2 && other.silence > silence && silence < 1800;
+    };
+    options.onTurnError = error => {
+      if (captureInputs !== inputs || $('turn-detector').value !== 'smart') return;
+      for (const channel of inputs) {
+        channel.options.predictTurn = channel.options.deferEnd = undefined;
+        channel.segmenter.pause = undefined;
+      }
+      turnReady = false;
+      $('turn-detector').value = 'silence';
+      updateAudioMode();
+      toast(error.message + '，已切回固定静音断句');
+    };
+  });
+}
 function updateAudioMode() {
+  $('turn-mode').hidden = !automaticDual();
   $('long-audio').setAttribute('aria-pressed', String(longAudioMode));
   $('long-audio').hidden = automaticDual();
   $('auto-ask-label').textContent = automaticDual() ? '自动回答面试官' : '识别后自动提问';
   if (automaticDual()) {
-    $('segmentation-mode').textContent = '自动识别面试官提问';
+    $('segmentation-mode').textContent = $('turn-detector').value === 'silence' ? '固定静音断句'
+      : preparingTurn ? 'Smart Turn 加载中 · 暂用固定静音' : 'Smart Turn 智能断句';
     if (captureBusy) $('capture-state').textContent = '双路持续转写中';
     return;
   }
@@ -718,7 +807,6 @@ async function startCapture(source, prepareOnly = false) {
   const dual = standalone && sources.length === 2;
   const inputs = sources.map(input => {
     const speaker = dual ? (input === 'system' ? 'interviewer' : 'candidate') : undefined;
-    // Use the same endpoint delay for both voices so a quick reply doesn't overtake the question.
     const options = automatic ? {
       ...config.practice, silenceMs: Math.max(1200, config.practice.silenceMs),
       maxFrames: input === 'system' ? 3000 : 280,
@@ -736,6 +824,7 @@ async function startCapture(source, prepareOnly = false) {
   });
   captureInputs = inputs;
   capture = captureInputs[0];
+  if (automatic) enableSmartTurn(inputs);
   try {
     const ready = await Promise.allSettled(inputs.map((input, index) => sources[index] === 'selftest'
       ? input.selfTest() : input.start(sources[index], $('microphone-device').value)));
@@ -840,19 +929,76 @@ async function testAudioInputs() {
     showWorkspaceStatus();
   }
 }
+function cancelQueued({ ask, auto }) {
+  ask.textContent = '用这句提问';
+  auto.status.textContent = '已取消排队 · 保留转写，可手动提问';
+}
+
+function resetAutomaticQuestions() {
+  autoAskRevision++;
+  automaticTurn = undefined;
+  clearTimeout(questionTimer);
+  for (const entry of questionQueue) if (entry.auto) cancelQueued(entry);
+  questionQueue = questionQueue.filter(entry => !entry.auto);
+  queueStatus();
+  updateStopButton();
+}
+
+function enqueueCodexQuestion(entry) {
+  const { question, auto, ask } = entry;
+  const last = questionQueue.at(-1);
+  // Never rewrite an already submitted prompt or join two independent questions.
+  if (auto.turn && last?.auto?.turn === auto.turn && auto.speechEnd - last.auto.speechEnd < SAME_TURN_MS &&
+      /^(?:我的意思是|我是说|我指的是|具体来说|换句话说|补充一下|再(?:详细|具体|展开|补充)|这个展开)/u.test(question)) {
+    last.question += '\n' + question;
+    last.auto.speechEnd = auto.speechEnd;
+    auto.status.textContent = '已合并到上一道待提交的问题';
+    return;
+  }
+  questionQueue.push(entry);
+  auto.status.textContent = '等待 Codex 提交 · 继续转写';
+  ask.textContent = '取消排队';
+  runNextQuestion();
+}
+
 function enqueueQuestion(question, requestId, id, ask) {
   if (answerCards.has(id)) { showAnswer(answerCards.get(id)); return; }
   const blocked = requestBlockReason();
   if (blocked) { toast(blocked); return; }
   if (questionQueue.some(entry => entry.id === id)) return;
-  questionQueue.push({ question, requestId, id, ask, options: questionOptions() }); queueStatus(); runNextQuestion();
+  const entry = { question, requestId, id, ask, options: questionOptions() };
+  const firstAuto = questionQueue.findIndex(pending => pending.auto);
+  if (firstAuto === -1) questionQueue.push(entry);
+  else questionQueue.splice(firstAuto, 0, entry);
+  runNextQuestion();
 }
 async function runNextQuestion() {
+  clearTimeout(questionTimer);
+  // Revoking document access while a question waits must not send the old prompt.
+  while (questionQueue[0]?.auto && questionQueue[0].options.materialsId !== window.MaterialsUI.activeId) {
+    cancelQueued(questionQueue.shift());
+  }
+  queueStatus();
+  updateStopButton();
   if (answering || !questionQueue.length) return;
+  const wait = codexReadyAt - performance.now();
+  if (questionQueue[0].auto && wait > 0) {
+    questionTimer = setTimeout(runNextQuestion, Math.ceil(wait));
+    return;
+  }
   answering = true;
-  const { question, requestId, id, ask, options } = questionQueue.shift();
+  const { question, requestId, id, ask, options, auto } = questionQueue.shift();
   queueStatus();
   currentAnswer = createAnswerCard(question, id, ask, options);
+  if (auto) {
+    auto.status.textContent = auto.label + ' · 已提交 Codex';
+    currentAnswer.speechEnd = auto.speechEnd;
+    if (auto.speechEnd != null) {
+      currentAnswer.article.classList.add('auto-question');
+      showAnswer(currentAnswer);
+    }
+  }
+  if (codexEnabled) codexReadyAt = performance.now() + CODEX_AUTO_GAP_MS;
   updateStopButton();
   try { await window.workbench.ask(question, { id, requestId, ...options }); }
   catch (error) { finishCard(id, { type: 'error', message: error.message }); }
@@ -1013,6 +1159,13 @@ function completeCard(card, event) {
 }
 function finishCard(id, event) {
   if (currentAnswer?.id === id) {
+    if (codexEnabled && event.code === 'CODEX_LIMIT') {
+      $('auto-ask').checked = config.practice.autoAsk = false;
+      resetAutomaticQuestions();
+      questionQueue = [];
+      updateCloudAction();
+      toast('Codex 限流或额度不足，已暂停自动回答。本机转写不受影响，请稍后手动恢复。');
+    }
     completeCard(currentAnswer, event);
     currentAnswer = undefined;
     answering = false;
@@ -1339,8 +1492,14 @@ function toggleLongAudio() {
 }
 $('long-audio').onclick = toggleLongAudio;
 if (standalone) {
-  $('source').onchange = () => {
+  $('turn-detector').onchange = () => {
     updateAudioMode();
+    return prepareTurnDetector();
+  };
+  $('source').onchange = () => {
+    resetAutomaticQuestions();
+    updateAudioMode();
+    if (workspaceServices?.asr) void prepareTurnDetector();
     renderConversation(conversationId);
     if (dualInterview() && cloudEnabled && !conversationId && !conversationOptOut) return resetConversation(true);
   };
@@ -1406,6 +1565,7 @@ function updateCloudAction() {
 }
 
 function renderConversation(id) {
+  if (conversationId !== id) resetAutomaticQuestions();
   conversationId = id;
   $('conversation-enabled').checked = Boolean(id);
   $('conversation-enabled').disabled = !cloudEnabled;
@@ -1460,9 +1620,10 @@ async function refreshCodexModels() {
 }
 
 function renderCloud(status, warning) {
-  autoAskRevision++;
+  resetAutomaticQuestions();
   cloudEnabled = status.enabled;
   activeService = status.service;
+  codexEnabled = status.provider === 'codex';
   renderConversation();
   window.MaterialsUI.setCloud(cloudEnabled, status.provider);
   $('cloud-status').textContent = cloudEnabled ? status.service + ' · ' + status.model : '仅本机转写';
@@ -1534,14 +1695,15 @@ if (standalone) {
 $('auto-ask').onchange = () => {
   config.practice.autoAsk = $('auto-ask').checked;
   if (standalone) {
-    autoAskRevision++;
+    resetAutomaticQuestions();
+    runNextQuestion();
     updateCloudAction();
-    if ($('auto-ask').checked && activeService === '本机 Codex') window.workbench.warmCloud().catch(error => toast(error.message));
+    if ($('auto-ask').checked && codexEnabled) window.workbench.warmCloud().catch(error => toast(error.message));
     if ($('auto-ask').checked && automaticDual() && !conversationId && !conversationOptOut) return resetConversation(true);
   }
 };
 $('stop-answer').onclick = () => {
-  if (standalone) autoAskRevision++;
+  if (standalone) resetAutomaticQuestions();
   questionQueue = [];
   window.workbench.stopAnswer().catch(error => toast(error.message));
   const stopped = { type: 'cancelled', message: '已停止生成' };

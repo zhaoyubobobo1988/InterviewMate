@@ -14,13 +14,13 @@ const { ServerAnswers } = require('./server-answers.cjs');
 const { BusinessSession } = require('./business-session.cjs');
 const { createCampusConnection, loadCampusConnection } = require('./campus-connection.cjs');
 const { InterviewRecords, LOCAL_PROFILE } = require('./interview-records.cjs');
-const { LocalSession, isInterviewQuestion } = require('./local-session.cjs');
+const { LocalSession, interviewerSegment } = require('./local-session.cjs');
 const { LocalMaterials, MATERIAL_EXTENSIONS } = require('./local-materials.cjs');
 const { CloudAnswers } = require('./cloud-answers.cjs');
 const { analyze, analysisInput } = require('./interview-analysis.cjs');
-const { AsrProcess } = require('./asr-process.cjs');
+const { AsrProcess, SmartTurnProcess } = require('./asr-process.cjs');
 const { checkHotwords, MODEL_DIRECTORY, hasModel } = require('./local-asr.cjs');
-const { installModel } = require('./model-installer.cjs');
+const { installModel, installSmartTurn } = require('./model-installer.cjs');
 const { AccountPreferences, accountKey } = require('./account-preferences.cjs');
 const { CampusLibrary } = require('./knowledge-batches.cjs');
 const { parseUpdateChannel, checkUpdate, downloadUpdate } = require('./updates.cjs');
@@ -50,7 +50,7 @@ app.setPath('userData', path.join(dataDirectory, 'electron'));
 const primaryInstance = app.requestSingleInstanceLock();
 if (!primaryInstance) app.quit();
 let window, config, sharedConfig, library, campusCa, business, serverAnswers, fetchService, preferenceKey;
-let localAsr, cloud, cloudWarning, localSettings, materials;
+let localAsr, smartTurn, cloud, cloudWarning, localSettings, materials;
 let modelController, modelTask, analysis;
 app.on('second-instance', () => { window?.show(); window?.focus(); });
 const records = new InterviewRecords(path.join(dataDirectory, 'interview-records'));
@@ -442,6 +442,21 @@ async function startStandalone() {
     }
   });
   handle('model:cancel', () => modelController?.abort());
+  handle('smart-turn:prepare', async () => {
+    if (!smartTurn) {
+      const file = await installSmartTurn(modelParent, (url, init) => net.fetch(url, init));
+      smartTurn = new SmartTurnProcess(utilityProcess, file, modulesRoot);
+    }
+    await smartTurn.ready;
+    if (smartTurn.error) throw new Error(smartTurn.error);
+  });
+  handle('smart-turn:predict', pcm => {
+    business.requireInterview();
+    validatePcm(pcm);
+    if (pcm.byteLength > 8 * 16000 * 2) throw new Error('Smart Turn 仅接受最近 8 秒语音');
+    if (!smartTurn) throw new Error('请先启用 Smart Turn');
+    return smartTurn.request({ pcm });
+  });
   cloud = new CloudAnswers(path.join(dataDirectory, 'cloud.local.json'), safeStorage);
   try { await cloud.restore(); }
   catch { cloudWarning = '回答配置读取失败，请在设置中重新配置云端回答'; }
@@ -624,6 +639,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     if (!isRequestId(input.id)) throw new Error('无效的题目编号');
     const speaker = standalone ? input.speaker : undefined;
     if (speaker !== undefined && speaker !== 'candidate' && speaker !== 'interviewer') throw new Error('无效的面试角色');
+    if (input.prefix !== undefined && (typeof input.prefix !== 'string' || input.prefix.length > 20000)) throw new Error('问题前文无效');
     const account = currentProfile();
     const pcm = Buffer.from(input.pcm);
     const controller = new AbortController(); asrControllers.add(controller);
@@ -645,7 +661,7 @@ if (primaryInstance) app.whenReady().then(async () => {
       }));
       return {
         text: result.text, language, requestId: result.request_id, elapsedMs: Math.round(performance.now() - start), inDialogue,
-        ...(speaker === 'interviewer' && { isQuestion: isInterviewQuestion(result.text) }),
+        ...(speaker === 'interviewer' && interviewerSegment(result.text, input.prefix)),
       };
     } finally { asrControllers.delete(controller); }
   });
@@ -784,6 +800,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     stopRequests();
     cloud?.codex.close();
     localAsr?.worker.kill();
+    smartTurn?.worker.kill();
     window = undefined;
   });
   await window.loadURL('workbench://app/index.html' + (standalone ? '?standalone' : demoMode ? '?local-https-demo' : ''));
