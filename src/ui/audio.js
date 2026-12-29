@@ -10,15 +10,24 @@ class SpeechSegmenter {
     if (!this.longAudioMode && !this.frames.length && !speech) { this.preRoll.push(pcm); if (this.preRoll.length > 2) this.preRoll.shift(); return; }
     if (!this.frames.length) { this.frames = this.preRoll; this.preRoll = []; }
     this.frames.push(pcm);
-    if (speech) { this.voiced++; this.silence = 0; } else this.silence += 100;
+    if (speech) { this.voiced++; this.silence = 0; this.preview = undefined; } else this.silence += 100;
+    // Overlap local ASR with endpoint detection. Resumed speech invalidates the preview.
+    if (this.options.onPreview && !this.longAudioMode && this.voiced >= 2 && this.silence === 400 && this.frames.length <= 280) {
+      this.preview = this.pcm();
+      this.options.onPreview(this.preview);
+    }
     if (!this.longAudioMode && (this.silence >= this.options.silenceMs || this.frames.length >= (this.options.maxFrames ?? 280))) this.flush();
+  }
+  pcm() {
+    const result = new Int16Array(this.frames.length * 1600);
+    this.frames.forEach((frame, index) => result.set(frame, index * 1600));
+    return result.buffer;
   }
   flush() {
     if (this.frames.length && this.voiced >= 2) {
-      const result = new Int16Array(this.frames.length * 1600);
-      this.frames.forEach((frame, index) => result.set(frame, index * 1600));
-      this.onSegment(result.buffer, this.silence);
+      this.onSegment(this.preview ?? this.pcm(), this.silence);
     }
+    this.preview = undefined;
     this.frames = []; this.voiced = 0; this.silence = 0; this.preRoll = [];
   }
 }

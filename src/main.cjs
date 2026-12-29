@@ -8,16 +8,19 @@ const { performance } = require('node:perf_hooks');
 const { platform, release } = require('node:os');
 const { MAX_AUDIO_BYTES, DEFAULT_CONFIG, ANSWER_SKILLS, resolveSystemPrompt, validateConfig, loadConfig, hasServiceConfig, publicConfig, headers, transcribeResult, pcmToWav } = require('./core.cjs');
 const { INTERVIEW_LANGUAGES, answerLanguage } = require('./interview-languages.cjs');
+const { LOCAL_ANSWER_SKILLS } = require('./answer-skills.cjs');
 const { BilingualStream } = require('./bilingual-stream.cjs');
 const { ServerAnswers } = require('./server-answers.cjs');
 const { BusinessSession } = require('./business-session.cjs');
 const { createCampusConnection, loadCampusConnection } = require('./campus-connection.cjs');
 const { InterviewRecords, LOCAL_PROFILE } = require('./interview-records.cjs');
 const { LocalSession, isInterviewQuestion } = require('./local-session.cjs');
-const { LocalMaterials, MARKDOWN_EXTENSIONS } = require('./local-materials.cjs');
+const { LocalMaterials, MATERIAL_EXTENSIONS } = require('./local-materials.cjs');
 const { CloudAnswers } = require('./cloud-answers.cjs');
+const { analyze, analysisInput } = require('./interview-analysis.cjs');
 const { AsrProcess } = require('./asr-process.cjs');
-const { checkHotwords } = require('./local-asr.cjs');
+const { checkHotwords, MODEL_DIRECTORY, hasModel } = require('./local-asr.cjs');
+const { installModel } = require('./model-installer.cjs');
 const { AccountPreferences, accountKey } = require('./account-preferences.cjs');
 const { CampusLibrary } = require('./knowledge-batches.cjs');
 const { parseUpdateChannel, checkUpdate, downloadUpdate } = require('./updates.cjs');
@@ -31,7 +34,7 @@ const dataDirectory = standalone ? path.join(workspaceData, 'standalone') : demo
 const configFile = path.join(dataDirectory, 'config.local.json');
 const SERVICE_REQUIRED = '请检查校内服务地址和转写模型配置';
 const assets = new Set([
-  'index.html', 'styles.css', 'artwork.css', 'renderer.js', 'audio.js', 'pcm-worklet.js', 'knowledge.js', 'materials.js',
+  'index.html', 'styles.css', 'artwork.css', 'renderer.js', 'audio.js', 'pcm-worklet.js', 'knowledge.js', 'materials.js', 'analysis.js',
   'mucha-login-background.jpg', 'mucha-season-wordmarks.png',
   'fonts/Aubrey-Regular.ttf',
   'art/mucha-20950262.webp',
@@ -48,6 +51,7 @@ const primaryInstance = app.requestSingleInstanceLock();
 if (!primaryInstance) app.quit();
 let window, config, sharedConfig, library, campusCa, business, serverAnswers, fetchService, preferenceKey;
 let localAsr, cloud, cloudWarning, localSettings, materials;
+let modelController, modelTask, analysis;
 app.on('second-instance', () => { window?.show(); window?.focus(); });
 const records = new InterviewRecords(path.join(dataDirectory, 'interview-records'));
 const preferences = new AccountPreferences(path.join(dataDirectory, 'account-preferences.json'));
@@ -69,6 +73,7 @@ function interviewProvider() {
 }
 
 function stopRequests() {
+  localAsr?.discardPreview();
   for (const controller of asrControllers) controller.abort();
   for (const controller of answerControllers.values()) controller.abort();
 }
@@ -151,7 +156,7 @@ async function refreshUpdate(campus) {
 
 function answerSettings(suffix, compare) {
   const skill = ANSWER_SKILLS.find(item => item.id === config.practice.answerSkill);
-  let systemPrompt = resolveSystemPrompt(config.practice);
+  let systemPrompt = resolveSystemPrompt(config.practice, standalone && !compare ? LOCAL_ANSWER_SKILLS : ANSWER_SKILLS);
   let styleName = skill.name + suffix;
   if (compare) {
     // Older servers pass the style through without installing the bilingual line protocol.
@@ -384,6 +389,10 @@ function registerCampusIpc() {
   });
 }
 
+function validatePcm(pcm) {
+  if (!(pcm instanceof ArrayBuffer) || !pcm.byteLength || pcm.byteLength > MAX_AUDIO_BYTES || pcm.byteLength % 2) throw new Error('音频必须为不超过 5 分钟的 16 kHz 单声道 Int16 PCM');
+}
+
 async function startStandalone() {
   business = new LocalSession(records);
   const defaults = { practice: DEFAULT_CONFIG.practice, hotwords: '' };
@@ -393,17 +402,66 @@ async function startStandalone() {
     practice: { ...localSettings.practice, autoAsk: false },
   });
   checkHotwords(config.asr.hotwords);
-  localAsr = new AsrProcess(utilityProcess,
-    app.isPackaged ? process.resourcesPath : workspaceData, app.isPackaged ? process.resourcesPath : root);
+  const modelParent = path.join(workspaceData, 'standalone-models');
+  const modulesRoot = app.isPackaged ? process.resourcesPath : root;
+  const bundled = app.isPackaged && hasModel(path.join(process.resourcesPath, 'standalone-models', MODEL_DIRECTORY));
+  if (bundled || hasModel(path.join(modelParent, MODEL_DIRECTORY))) {
+    localAsr = new AsrProcess(utilityProcess, bundled ? process.resourcesPath : workspaceData, modulesRoot);
+  }
+  handle('model:install', async source => {
+    if (source !== 'download' && source !== 'file') throw new Error('模型来源无效');
+    if (modelController || localAsr) throw new Error('语音模型已安装或正在安装');
+    modelController = new AbortController();
+    const { signal } = modelController;
+    try {
+      let file;
+      if (source === 'file') {
+        const result = await dialog.showOpenDialog(window, {
+          title: '选择官方模型压缩包 ' + MODEL_DIRECTORY + '.tar.bz2',
+          properties: ['openFile'], filters: [{ name: 'Qwen3-ASR 压缩包', extensions: ['bz2'] }],
+        });
+        if (result.canceled) return false;
+        file = result.filePaths[0];
+      }
+      const progress = data => window?.webContents.send('model:progress', data);
+      modelTask = installModel(modelParent, { file, signal, progress });
+      await modelTask;
+      modelTask = undefined;
+      signal.throwIfAborted();
+      progress({ phase: '正在加载语音模型' });
+      localAsr = new AsrProcess(utilityProcess, workspaceData, modulesRoot);
+      await localAsr.ready;
+      return true;
+    } catch (error) {
+      if (signal.aborted) return false;
+      if (error.code === 'ENOSPC') throw new Error('磁盘空间不足，请预留至少 2 GB');
+      if (error.message === 'fetch failed') throw new Error('无法下载模型，请检查网络或导入官方压缩包');
+      throw error;
+    } finally {
+      modelController = modelTask = undefined;
+    }
+  });
+  handle('model:cancel', () => modelController?.abort());
   cloud = new CloudAnswers(path.join(dataDirectory, 'cloud.local.json'), safeStorage);
   try { await cloud.restore(); }
   catch { cloudWarning = '回答配置读取失败，请在设置中重新配置云端回答'; }
   handle('cloud:codex-models', () => cloud.codex.listModels());
+  handle('cloud:warm', async () => {
+    const { provider, model } = cloud.status();
+    if (provider === 'codex') await cloud.codex.select(model);
+  });
+  handle('audio:prime', pcm => {
+    validatePcm(pcm);
+    business.requireInterview();
+    if (!localAsr) throw new Error('请先安装本机语音模型');
+    localAsr.prime(pcm, config.asr.hotwords);
+  });
   handle('conversation:reset', enabled => {
     if (enabled && !cloud.status().enabled) throw new Error('请先在设置中启用云端回答');
     return business.resetConversation(enabled);
   });
-  materials = new LocalMaterials(path.join(dataDirectory, 'materials.local.json'), () => business.clearTurns());
+  materials = new LocalMaterials(path.join(dataDirectory, 'materials.local.json'), () => business.clearTurns(),
+    app.isPackaged ? path.join(process.resourcesPath, 'cmaps') : undefined);
   try { await materials.load(); }
   catch {
     materials = undefined;
@@ -413,11 +471,11 @@ async function startStandalone() {
     handle('materials:list', () => materials.state());
     handle('materials:import', async () => {
       const selected = await dialog.showOpenDialog(window, {
-        title: '导入 Markdown 资料', properties: ['openFile', 'multiSelections'],
-        filters: [{ name: 'Markdown', extensions: MARKDOWN_EXTENSIONS }],
+        title: '导入个人资料', properties: ['openFile', 'multiSelections'],
+        filters: [{ name: 'PDF、Word 与 Markdown', extensions: MATERIAL_EXTENSIONS }],
       });
       if (selected.canceled) return;
-      return materials.importMarkdown(selected.filePaths);
+      return materials.importFiles(selected.filePaths);
     });
     handle('materials:save', item => materials.add([item]));
     handle('materials:remove', async name => {
@@ -427,12 +485,32 @@ async function startStandalone() {
       });
       if (response === 1) return materials.remove(name);
     });
-    handle('materials:enable', enabled => {
-      if (enabled && !cloud.status().enabled) throw new Error('请先在设置中启用云端回答');
-      return materials.enable(enabled);
+    handle('materials:enable', ({ enabled, mode }) => {
+      const status = cloud.status();
+      if (enabled && !status.enabled) throw new Error('请先在设置中启用云端回答');
+      if (enabled && mode !== 'full' && status.provider !== 'codex') throw new Error('当前模型仅支持全文模式');
+      return materials.enable(enabled, mode);
     });
   }
+  handle('analysis:stop', () => analysis?.abort());
+  handle('analysis:start', async input => {
+    if (analysis) throw new Error('已有整理任务正在进行');
+    const { provider, model } = cloud.status();
+    if (provider !== 'codex') throw new Error('请先在设置中选择本机 Codex');
+    if (input.kind === 'review' && !isRequestId(input.id)) throw new Error('无效的场次编号');
+    analysis = new AbortController();
+    try {
+      const record = input.kind === 'review' ? await records.get(LOCAL_PROFILE, input.id) : undefined;
+      const lines = analysisInput(input, materials?.documents ?? [], record);
+      const result = await analyze(cloud.codex, model, input.kind, lines, data => {
+        window?.webContents.send('analysis:progress', data);
+      }, analysis.signal);
+      if (record) await records.saveReview(record.id, result);
+      return result;
+    } finally { analysis = undefined; }
+  });
   handle('cloud:configure', async input => {
+    analysis?.abort();
     const status = await cloud.configure(input);
     business.resetConversation(false);
     materials?.enable(false);
@@ -441,6 +519,7 @@ async function startStandalone() {
     return status;
   });
   handle('service:status', async () => {
+    if (!localAsr) return { asr: false, needsModel: true };
     await localAsr.ready;
     return { asr: !localAsr.error, message: localAsr.error };
   });
@@ -474,7 +553,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     } catch (error) { console.error('系统音频采集失败:', error.message); callback(null); }
   });
   handle('config:get', () => ({
-    config: publicConfig(config), answerSkills: ANSWER_SKILLS, interviewLanguages: INTERVIEW_LANGUAGES,
+    config: publicConfig(config), answerSkills: standalone ? LOCAL_ANSWER_SKILLS : ANSWER_SKILLS, interviewLanguages: INTERVIEW_LANGUAGES,
     ...(standalone && { cloud: cloud.status(), cloudWarning }),
     version: app.getVersion(), business: business.state(),
     windowPrivacy: window.isContentProtected(), supportContact: campus?.supportContact || '', update: updateStatus(),
@@ -539,7 +618,8 @@ if (primaryInstance) app.whenReady().then(async () => {
     return response === 1 && records.remove(account, id);
   });
   handle('audio:transcribe', async input => {
-    if (!input || !(input.pcm instanceof ArrayBuffer) || !input.pcm.byteLength || input.pcm.byteLength > MAX_AUDIO_BYTES || input.pcm.byteLength % 2) throw new Error('音频必须为不超过 5 分钟的 16 kHz 单声道 Int16 PCM');
+    validatePcm(input?.pcm);
+    if (standalone && !localAsr) throw new Error('请先安装本机语音模型');
     const provider = interviewProvider();
     if (!isRequestId(input.id)) throw new Error('无效的题目编号');
     const speaker = standalone ? input.speaker : undefined;
@@ -551,7 +631,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     try {
       rememberRecord(account, records.updateQuestion(account, provider.interviewId, { id: input.id }, pcmToWav(pcm)));
       const result = standalone
-        ? await localAsr.transcribe(input.pcm, config.asr.hotwords, controller.signal)
+        ? await localAsr.transcribe(input.pcm, config.asr.hotwords, controller.signal, speaker === 'interviewer')
         : await transcribeResult(provider, pcm, controller.signal, input.id, fetchService);
       const language = typeof result.language === 'string' ? result.language : undefined;
       let inDialogue = false;
@@ -577,7 +657,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     if (answerControllers.has(id)) throw new Error('此题正在回答');
     const { suffix, presentation } = answerLanguage(input.language, input.chinese);
     const context = answerSettings(suffix, presentation.chinese);
-    if (standalone && materials) context.materials = materials.forQuestion(input.materialsId);
+    if (standalone && materials) Object.assign(context, materials.questionContext(input.materialsId));
     const stream = presentation.chinese ? new BilingualStream() : null;
     const owner = library;
     const version = owner?.enabledVersion;
@@ -683,6 +763,15 @@ if (primaryInstance) app.whenReady().then(async () => {
   window.once('ready-to-show', () => window.show());
   // app.quit() can skip window-all-closed. Finish the local record before the window disappears.
   window.once('close', event => {
+    analysis?.abort();
+    if (modelTask) {
+      event.preventDefault();
+      modelController.abort();
+      const closing = window;
+      const finish = () => { if (!closing.isDestroyed()) closing.close(); };
+      void modelTask.then(finish, finish);
+      return;
+    }
     if (standalone ? !business.interview : !library) return;
     event.preventDefault();
     const closing = window;

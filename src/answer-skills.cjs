@@ -35,10 +35,15 @@ ${STYLE_FORMAT}`,
   },
 ];
 
-function resolveSystemPrompt(practice) {
+const SPOKEN_FORMAT = '首句直接说最重要的结论或数字，另起一段补充依据。用 **加粗** 标出一至三个关键短语。' +
+  '若提问指定格式或只要数字，严格按指定格式回答。用自然口语，保留技术名词和代码缩进，不使用标题、表格或表情。';
+const LOCAL_ANSWER_SKILLS = ANSWER_SKILLS.map(skill => ['interview', 'concise'].includes(skill.id)
+  ? { ...skill, prompt: skill.prompt.replace(STYLE_FORMAT, SPOKEN_FORMAT) } : skill);
+
+function resolveSystemPrompt(practice, skills = ANSWER_SKILLS) {
   return practice.answerSkill === 'custom'
     ? practice.systemPrompt
-    : ANSWER_SKILLS.find(skill => skill.id === practice.answerSkill).prompt;
+    : skills.find(skill => skill.id === practice.answerSkill).prompt;
 }
 
-module.exports = { ANSWER_SKILLS, resolveSystemPrompt };
+module.exports = { ANSWER_SKILLS, LOCAL_ANSWER_SKILLS, resolveSystemPrompt };

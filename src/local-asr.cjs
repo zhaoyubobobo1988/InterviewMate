@@ -4,7 +4,14 @@ const { availableParallelism } = require('node:os');
 const { SAMPLE_RATE } = require('./core.cjs');
 
 const MODEL_DIRECTORY = 'sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25';
-const MODEL_FILES = ['conv_frontend.onnx', 'encoder.int8.onnx', 'decoder.int8.onnx', 'tokenizer/vocab.json', 'tokenizer/merges.txt'];
+const MODEL_FILES = [
+  'conv_frontend.onnx', 'encoder.int8.onnx', 'decoder.int8.onnx',
+  'tokenizer/vocab.json', 'tokenizer/merges.txt', 'tokenizer/tokenizer_config.json',
+];
+
+function hasModel(directory) {
+  return MODEL_FILES.every(file => fs.existsSync(path.join(directory, file)));
+}
 
 function checkHotwords(hotwords) {
   // Reserve decoder positions for the 28 s of audio and the generated text.
@@ -31,7 +38,7 @@ function* audioChunks(pcm) {
 }
 
 function createRecognizer(sherpa, directory) {
-  if (!MODEL_FILES.every(name => fs.existsSync(path.join(directory, name)))) {
+  if (!hasModel(directory)) {
     throw new Error('缺少 Qwen3-ASR 模型，请检查本机版资源或运行 npm run model:install');
   }
   return new sherpa.OfflineRecognizer({
@@ -67,4 +74,4 @@ function recognize(recognizer, pcm, hotwords) {
   return { text: parts.join(' '), language };
 }
 
-module.exports = { MODEL_DIRECTORY, MODEL_FILES, checkHotwords, audioChunks, createRecognizer, recognize };
+module.exports = { MODEL_DIRECTORY, MODEL_FILES, hasModel, checkHotwords, audioChunks, createRecognizer, recognize };

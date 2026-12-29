@@ -1,0 +1,59 @@
+const { createHash } = require('node:crypto');
+const { createReadStream, createWriteStream, existsSync } = require('node:fs');
+const fs = require('node:fs/promises');
+const { pipeline } = require('node:stream/promises');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
+const path = require('node:path');
+const { MODEL_DIRECTORY, hasModel } = require('./local-asr.cjs');
+
+const MODEL_BYTES = 878702423;
+const SHA256 = '393f8a14e2f5fb96746aaab342997a40641001fbd5bf9592a080a8329178ee96';
+const URL = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/' + MODEL_DIRECTORY + '.tar.bz2';
+
+async function installModel(parent, { file, signal, progress = () => {}, request = fetch } = {}) {
+  const destination = path.join(parent, MODEL_DIRECTORY);
+  if (hasModel(destination)) return;
+  if (existsSync(destination)) throw new Error('检测到不完整的模型目录，请移走后重新安装：' + destination);
+  await fs.mkdir(parent, { recursive: true });
+  const tmp = await fs.mkdtemp(path.join(parent, 'download-'));
+  try {
+    const archive = path.join(tmp, 'asr.tar.bz2');
+    const phase = file ? '正在导入' : '正在下载';
+    progress({ phase, percent: 0 });
+    let source;
+    if (file) source = createReadStream(file);
+    else {
+      const response = await request(URL, { signal });
+      if (!response.ok) throw new Error('模型下载失败，HTTP ' + response.status);
+      source = response.body;
+    }
+    const hash = createHash('sha256');
+    let bytes = 0, sent = 0;
+    await pipeline(source, async function* (stream) {
+      for await (const chunk of stream) {
+        bytes += chunk.length;
+        if (bytes > MODEL_BYTES) throw new Error('文件大小与官方压缩包不符');
+        hash.update(chunk);
+        const percent = Math.floor(bytes * 100 / MODEL_BYTES);
+        if (percent > sent) { progress({ phase, percent }); sent = percent; }
+        yield chunk;
+      }
+    }, createWriteStream(archive, { flags: 'wx' }), { signal });
+    if (hash.digest('hex') !== SHA256) throw new Error('模型压缩包校验失败，请使用官方原始文件');
+    signal?.throwIfAborted();
+    progress({ phase: '已通过校验，正在解压' });
+    const tar = process.platform === 'win32' ? path.join(process.env.SystemRoot, 'System32', 'tar.exe') : 'tar';
+    await promisify(execFile)(tar, ['-xjf', archive, '-C', tmp, MODEL_DIRECTORY + '/conv_frontend.onnx',
+      MODEL_DIRECTORY + '/encoder.int8.onnx', MODEL_DIRECTORY + '/decoder.int8.onnx', MODEL_DIRECTORY + '/tokenizer',
+      MODEL_DIRECTORY + '/README.md'], { windowsHide: true });
+    signal?.throwIfAborted();
+    const folder = path.join(tmp, MODEL_DIRECTORY);
+    if (!hasModel(folder)) throw new Error('未解压出完整的模型文件');
+    await fs.rename(folder, destination);
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+}
+
+module.exports = { installModel };

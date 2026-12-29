@@ -20,11 +20,11 @@
 
 本机版默认选择“双路面试 · 全自动”。设置好回答模型，勾选“自动回答面试官”，点“开始面试”即可。系统声音和麦克风分别转写，只有检测到面试官提问才会自动生成回答。麦克风里的发言仅用于连续对话。要自己划分问题，可暂停采音，切换到“双路面试 · G 手动”，按 G 开始录题，再按 G 提交。
 
-个人知识库支持导入 Markdown 文件或直接粘贴文字。开启随题发送后，每次提问都会附上已保存的全部 Markdown 原文。可从[个人资料模板](docs/个人资料模板.md)开始。
+个人知识库支持 PDF、DOCX、UTF-8 Markdown 和直接粘贴。Codex 可选本机先检索、发送全文或让模型自主检索，DeepSeek 保持全文模式。默认关闭随题发送。可以用 Codex 整理[个人资料](docs/个人资料模板.md)，面试结束后也可用双方实际转写生成复盘。
 
-从源码安装依赖和 Electron 后，先运行 `npm run model:install`，再运行 `npm run start:local`。使用 `npm run dist:local` 生成带模型的 Windows 目录包。下方已发布的安装包仍需连接服务端。
+从源码安装依赖和 Electron 后，双击“启动InterviewMate本机版.cmd”或运行 `npm run start:local`。工作台可按需安装语音模型，或预先运行 `npm run model:install`。使用 `npm run dist:local:lite` 生成轻量目录包，`npm run dist:local` 生成含模型的完整版。下方已发布的安装包仍需连接服务端。
 
-另有独立的 [PDF 与 DOCX 知识库检索试验](scripts/knowledge-bench/README.md)，可比较全文发送、本地预检索和 Codex 自主检索的回答耗时。试验不改变客户端的导入格式。
+[独立检索试验](scripts/knowledge-bench/README.md)可对比三种策略。试验使用 Python 解析样本，桌面客户端直接在本机读取文件，无需安装 Python 或 Word。
 
 ## 下载与安装
 

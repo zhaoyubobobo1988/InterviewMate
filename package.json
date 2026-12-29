@@ -12,6 +12,7 @@
     "start:local": "electron . --standalone",
     "model:install": "node scripts/install-local-asr.cjs",
     "dist:local": "electron-builder --win dir --x64 --publish never --config scripts/local-build.cjs",
+    "dist:local:lite": "electron-builder --win dir --x64 --publish never --config scripts/local-lite-build.cjs",
     "runtime:install": "install-electron",
     "demo:https": "node scripts/local-https.cjs",
     "dist:win": "electron-builder --win nsis --x64 --publish never --config.electronDist=node_modules/electron/dist",
@@ -23,11 +24,14 @@
   "devDependencies": {
     "electron": "45.3.2",
     "electron-builder": "26.15.3",
+    "pdfjs-dist": "6.5.438",
     "sherpa-onnx-node": "2.0.4"
   },
   "dependencies": {
     "jszip": "3.10.2",
-    "undici": "7.30.2"
+    "saxes": "6.0.0",
+    "undici": "7.30.2",
+    "unpdf": "3.1.1"
   },
   "build": {
     "appId": "com.interviewmate.desktop",

@@ -60,6 +60,19 @@ class InterviewRecordDatabase {
 
   close() { this.db.close(); }
 
+  enableReviews() {
+    this.db.exec('CREATE TABLE IF NOT EXISTS reviews (interview_id TEXT PRIMARY KEY NOT NULL REFERENCES interviews(id) ON DELETE CASCADE, body TEXT NOT NULL) STRICT');
+  }
+
+  review(id) {
+    return this.db.prepare('SELECT body FROM reviews WHERE interview_id = ?').get(id)?.body;
+  }
+
+  saveReview(id, body) {
+    const saved = this.db.prepare('INSERT INTO reviews (interview_id, body) SELECT id, ? FROM interviews WHERE id = ? AND ended_at IS NOT NULL ON CONFLICT(interview_id) DO UPDATE SET body = excluded.body').run(body, id);
+    if (!saved.changes) throw new Error('面试记录已变更，复盘未保存');
+  }
+
   transaction(work) {
     this.db.exec('BEGIN IMMEDIATE');
     try {

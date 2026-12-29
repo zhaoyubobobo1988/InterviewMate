@@ -5,6 +5,7 @@ let activeService;
 let conversationId;
 let conversationOptOut = false;
 let autoAskRevision = 0;
+let previousAutomatic;
 if (standalone) {
   document.title = 'InterviewMate · 本机版';
   $('campus-access').hidden = true;
@@ -20,6 +21,17 @@ if (standalone) {
   $('long-audio-key').hidden = false;
   $('cloud-action').hidden = $('cloud-form').hidden = false;
   $('conversation-tools').hidden = false;
+  window.workbench.onModelProgress(({ phase, percent }) => {
+    if (!$('model-file').disabled) return;
+    $('model-status').textContent = phase + (percent == null ? '…' : ' · ' + percent + '%');
+    $('model-progress').hidden = false;
+    if (percent == null) $('model-progress').removeAttribute('value');
+    else $('model-progress').value = percent;
+    $('model-cancel').hidden = percent == null;
+  });
+  $('model-file').onclick = () => installSpeechModel('file');
+  $('model-download').onclick = () => installSpeechModel('download');
+  $('model-cancel').onclick = () => window.workbench.cancelModel().catch(error => toast(error.message));
   $('hotwords-help').textContent = '用换行或逗号分隔，最多 100 个，合计不超过 256 个 UTF-8 字节。只保留本场需要的术语。';
 }
 if (window.location?.search === '?local-https-demo') {
@@ -147,6 +159,21 @@ function buildSkillOptions() {
     footer.append(label, current); card.append(input, mark, name, description, footer); $('skill-options').append(card);
   }
 }
+async function installSpeechModel(source) {
+  $('model-file').disabled = $('model-download').disabled = true;
+  $('model-status').textContent = source === 'file' ? '请选择官方压缩包…' : '正在连接…';
+  try {
+    if (await window.workbench.installModel(source)) {
+      await refreshWorkspaceServices();
+      if (workspaceServices?.asr) toast('本机语音识别已就绪');
+    } else $('model-status').textContent = '已取消安装';
+  } catch (error) {
+    $('model-status').textContent = error.message;
+  } finally {
+    $('model-progress').hidden = $('model-cancel').hidden = true;
+    $('model-file').disabled = $('model-download').disabled = false;
+  }
+}
 function requestBlockReason() {
   if (standalone) return business.interview ? '' : '请先开始本机面试';
   if (business.balanceRefreshFailed) return '正在重连';
@@ -184,6 +211,7 @@ function showWorkspaceStatus() {
     !workspaceServices.asr && '语音转写', !workspaceServices.answer && 'AI 回答',
   ].filter(Boolean) : [];
   const healthy = standalone ? workspaceServices?.asr : Boolean(!balanceRefreshFailed && workspaceServices && !unavailable.length);
+  $('model-setup').hidden = !workspaceServices?.needsModel;
   $('asr-status').textContent = standalone ? (!workspaceServices ? '加载中…' : healthy ? '就绪' : '不可用')
     : !username ? '待登录' : balanceRefreshFailed ? '授权待验证' : !workspaceServices ? '正在检查…' : healthy ? '正常' : '异常';
   $('asr-dot').classList.toggle('connected', Boolean((standalone || username) && healthy));
@@ -560,7 +588,7 @@ function startAutomaticAnswer(id, result) {
 }
 function newSegment(pcm, source = captureSource, speaker, silenceMs) {
   const autoDetect = speaker === 'interviewer' && captureSource === 'dual-auto';
-  const speechEnd = autoDetect ? performance.now() - silenceMs : undefined;
+  const speechEnd = speaker === 'interviewer' && silenceMs != null ? performance.now() - silenceMs : undefined;
   const card = transcriptCard(source, pcm.byteLength, speaker);
   const { item, text, status } = card;
   const blocked = requestBlockReason();
@@ -591,12 +619,26 @@ function newSegment(pcm, source = captureSource, speaker, silenceMs) {
         ? { id, speaker, conversationId: options.conversationId, materialsId: options.materialsId } : { id });
       if (standalone && scene !== business.interview?.interview_session_id) return;
       showTranscription(card, result, id, speaker);
-      if (speaker === 'candidate') return;
+      if (speaker === 'candidate') {
+        if (result.text.trim()) previousAutomatic = undefined;
+        return;
+      }
       if (autoDetect && result.text.trim()) {
-        status.textContent = (result.isQuestion ? '面试官提问' : '对话记录 · 未自动提问') + ' · 转写 ' + result.elapsedMs + ' ms';
+        status.textContent = (result.isQuestion ? '面试官提问' : '对话记录 · 未自动提问') +
+          ' · 说完→文字约 ' + Math.round(performance.now() - speechEnd) + ' ms';
         if (!result.isQuestion) return;
       }
       if (autoRevision === autoAskRevision && $('auto-ask').checked && result.text.trim()) {
+        if (autoDetect) {
+          const key = result.text.normalize('NFKC').toLowerCase().replace(/[\s,。!?、:;…]|\.(?!\d)/gu, '');
+          const last = previousAutomatic;
+          if (last?.scene === scene && last.revision === autoRevision && last.key === key &&
+              last.scope === options.conversationId && last.materials === options.materialsId && speechEnd - last.at < 8000) {
+            status.textContent = '刚刚已提问 · 已保留转写，可手动再问';
+            return;
+          }
+          previousAutomatic = { scene, revision: autoRevision, key, scope: options.conversationId, materials: options.materialsId, at: speechEnd };
+        }
         openAutomaticAnswer(id, card.ask, options, speechEnd);
       }
       if (business.interview && business.interview.interview_session_id === scene) startAutomaticAnswer(id, result);
@@ -621,7 +663,7 @@ function updateAudioMode() {
   $('long-audio').hidden = automaticDual();
   $('auto-ask-label').textContent = automaticDual() ? '自动回答面试官' : '识别后自动提问';
   if (automaticDual()) {
-    $('segmentation-mode').textContent = '自动分段 · 识别面试官提问';
+    $('segmentation-mode').textContent = '自动识别面试官提问';
     if (captureBusy) $('capture-state').textContent = '双路持续转写中';
     return;
   }
@@ -680,6 +722,9 @@ async function startCapture(source, prepareOnly = false) {
     const options = automatic ? {
       ...config.practice, silenceMs: Math.max(1200, config.practice.silenceMs),
       maxFrames: input === 'system' ? 3000 : 280,
+      onPreview: input === 'system' ? pcm => {
+        window.workbench.primeTranscription(pcm).catch(error => { if (business.interview) toast(error.message); });
+      } : undefined,
     } : config.practice;
     const audio = new window.AudioCapture(options, (rms, bytes) => {
       if (audio.recording) onFrame(rms, bytes);
@@ -842,8 +887,21 @@ function renderAnswerText(body, content, presentation) {
     return;
   }
   body.dir = 'auto';
-  let list;
+  let list, code;
   for (const line of content.split(/\r?\n/)) {
+    if (standalone && /^ *`{3}/.test(line)) {
+      list = undefined;
+      if (code) code = undefined;
+      else {
+        code = document.createElement('pre');
+        code.className = 'line-code';
+        body.append(code);
+      }
+      continue;
+    }
+    if (code) { code.append(line + '\n'); continue; }
+    if (standalone && !line.trim()) { list = undefined; continue; }
+    const heading = standalone && /^#{1,6}\s+(.+)$/.exec(line);
     const marker = /^(?:([-+*])|(\d+)\.)\s+(.*)$/.exec(line.trimStart());
     if (marker) {
       const name = marker[1] ? 'ul' : 'ol';
@@ -853,14 +911,15 @@ function renderAnswerText(body, content, presentation) {
         body.append(list);
       }
     } else list = undefined;
-    const node = document.createElement(list ? 'li' : 'p');
-    const text = marker?.[3] ?? line;
+    const node = document.createElement(list ? 'li' : heading ? 'h4' : 'p');
+    const text = marker?.[3] ?? heading?.[1] ?? line;
     let offset = 0;
-    for (const match of text.matchAll(/\*\*([^*]+)\*\*/g)) {
+    const inline = standalone ? /\*\*([^*]+)\*\*|`([^`]+)`/g : /\*\*([^*]+)\*\*/g;
+    for (const match of text.matchAll(inline)) {
       node.append(text.slice(offset, match.index));
-      const strong = document.createElement('strong');
-      strong.textContent = match[1];
-      node.append(strong);
+      const span = document.createElement(match[1] ? 'strong' : 'code');
+      span.textContent = match[1] ?? match[2];
+      node.append(span);
       offset = match.index + match[0].length;
     }
     node.append(text.slice(offset) || (text ? '' : '\u00a0'));
@@ -891,11 +950,56 @@ function createAnswerCard(question, id, ask, options = {}) {
   if (!selectedAnswer) selectAnswer(card);
   return card;
 }
+function showEvidence(card, { hits, spokenRecall, spoken }) {
+  const panel = document.createElement('section');
+  panel.className = 'local-evidence';
+  const elapsed = card.speechEnd == null ? '' : ' · 问完→' + (spoken ? '原话' : '资料') + '约 ' + Math.round(performance.now() - card.speechEnd) + ' ms';
+  if (spoken) hits = [{ name: '候选人', heading: spoken.recalled ? '早前麦克风转写' : '麦克风转写', ...spoken }];
+  if (!hits.length) {
+    panel.textContent = spokenRecall ? '本题参考候选人实际发言' : '未匹配到本机资料';
+  } else {
+    const detail = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.textContent = (spoken ? '本场原话' : '资料原文 · ' + hits.length + ' 段') + elapsed;
+    detail.append(summary);
+    for (const hit of hits) {
+      const label = document.createElement('strong');
+      label.textContent = hit.name + ' · ' + hit.heading;
+      const text = document.createElement('p');
+      text.textContent = hit.text;
+      detail.append(label, text);
+    }
+    const quote = document.createElement('div');
+    quote.className = 'evidence-preview';
+    const source = document.createElement('strong');
+    source.textContent = hits[0].name + ' · ' + hits[0].heading;
+    quote.append(source);
+    const text = hits[0].excerpt.replace(/^#{1,6}\s+[^\n]+\n/u, '').trim().replace(/^[-*+] /u, '');
+    let offset = 0;
+    for (const match of text.matchAll(/\*\*([^*\n]+)\*\*|\b(?:P\d{2,3}|\d+(?:[,.]\d+)*%?|[a-z]+(?:_[a-z]+)+)/gi)) {
+      const mark = document.createElement('mark');
+      mark.textContent = match[1] ?? match[0];
+      quote.append(text.slice(offset, match.index), mark);
+      offset = match.index + match[0].length;
+    }
+    quote.append(text.slice(offset));
+    panel.append(detail, quote);
+  }
+  card.body.before(panel);
+}
 function completeCard(card, event) {
   card.cancel.remove();
   if (event.type === 'done') {
     card.status.textContent = event.skipped ? '未识别到问题，已跳过回答' : `已完成 · 回答请求→首字 ${event.firstMs ?? '—'} ms · 回答耗时 ${event.totalMs} ms`;
     if (card.speechFirstMs != null) card.status.textContent += ' · 问完→首字约 ' + card.speechFirstMs + ' ms';
+    if (standalone && card.content) {
+      card.article.classList.add('has-answer');
+      if (card.speechEnd != null) {
+        card.status.textContent += card.speechLeadMs == null
+          ? ' · 问完→短答完成约 ' + Math.round(performance.now() - card.speechEnd) + ' ms'
+          : ' · 问完→前 16 字约 ' + card.speechLeadMs + ' ms';
+      }
+    }
     if (!card.content) card.body.textContent = event.skipped ? '这一段没有识别到文字' : '模型完成请求，但没有返回文字内容';
   } else {
     card.status.textContent = event.message;
@@ -925,21 +1029,29 @@ function finishCard(id, event) {
 window.workbench.onAnswer(event => {
   const card = currentAnswer?.id === event.id ? currentAnswer : automaticAnswers.get(event.id);
   if (!card) return;
-  if (event.type === 'knowledge') {
+  if (event.type === 'local-evidence') {
+    showEvidence(card, event);
+  } else if (event.type === 'knowledge') {
     window.KnowledgeUI.showKnowledgeStatus(card.article, event);
   } else if (event.type === 'queued' || event.type === 'start') {
     card.waiting = event.type === 'queued'; queueStatus();
     if (event.question) card.title.textContent = event.question;
     card.status.textContent = event.type === 'queued' ? '已识别，等待服务端回答' : '正在请求回答模型';
     if (event.model) card.tag.textContent = `${event.model} · ${card.options.language ? card.label : event.styleName}`;
-    if (event.materialCount) card.tag.textContent += ' · 附 ' + event.materialCount + ' 份全文';
+    if (event.retrieval) card.tag.textContent += event.retrieval === 'tool' ? ' · Codex 自主检索' : ' · 本机检索';
+    else if (event.materialCount) card.tag.textContent += ' · 附 ' + event.materialCount + ' 份全文';
     if (event.historyCount) card.tag.textContent += ' · 前文 ' + event.historyCount + ' 题';
     if (event.dialogueCount) card.tag.textContent += ' · 双路前文 ' + event.dialogueCount + ' 段';
+    if (event.recalledCount) card.tag.textContent += '（含早前摘录 ' + event.recalledCount + ' 段）';
   } else if (event.type === 'delta') {
     if (card.speechEnd != null && card.speechFirstMs == null && event.delta.trim()) {
       card.speechFirstMs = Math.round(performance.now() - card.speechEnd);
     }
     card.content += event.delta;
+    if (standalone && card.speechLeadMs == null && card.content.replace(/[\s*]/g, '').length >= 16) {
+      card.article.classList.add('has-answer');
+      if (card.speechEnd != null) card.speechLeadMs = Math.round(performance.now() - card.speechEnd);
+    }
     if (card.options.chinese && event.lineKind) {
       if (!card.line) card.body.replaceChildren();
       card.line = appendAnswerLine(card.body, event.lineKind, card.options.language);
@@ -1025,6 +1137,8 @@ async function toggleHistorySession(session, questionId) {
     $('history-title').textContent = new Date(record.startedAt).toLocaleString('zh-CN') + summary;
     $('history-session-id').textContent = record.id;
     $('history-remove').disabled = business.interview?.interview_session_id === record.id;
+    $('history-review').hidden = !standalone || !record.endedAt;
+    $('history-review').textContent = record.review ? '查看复盘' : '智能复盘';
     session.questions.replaceChildren();
     for (const question of record.questions) {
       const button = document.createElement('button');
@@ -1298,8 +1412,8 @@ function renderConversation(id) {
   $('conversation-clear').disabled = !id;
   $('conversation-hint').textContent = !cloudEnabled ? '请先启用云端回答'
     : automaticDual() && !id && !conversationOptOut ? '自动回答会开启双方上下文，可单独关闭'
-    : dualInterview() ? (id ? '随题发送近期双方发言，最多 4000 字' : '麦克风仅本机转写，开启后随题发送')
-    : id ? '随题发送最近 8 题及上一题参考回答' : '开启后随题发送本场近期问答';
+    : dualInterview() ? (id ? '近期双方发言与相关旧片段，最多 5000 字' : '麦克风仅本机转写，开启后随题发送')
+    : id ? '最近 8 题、上题参考回答与相关旧问题' : '开启后随题发送本场相关问答';
 }
 
 async function resetConversation(enabled) {
@@ -1350,7 +1464,7 @@ function renderCloud(status, warning) {
   cloudEnabled = status.enabled;
   activeService = status.service;
   renderConversation();
-  window.MaterialsUI.setCloud(cloudEnabled);
+  window.MaterialsUI.setCloud(cloudEnabled, status.provider);
   $('cloud-status').textContent = cloudEnabled ? status.service + ' · ' + status.model : '仅本机转写';
   const codex = status.provider === 'codex';
   $('cloud-provider').value = codex ? 'codex' : 'api';
@@ -1422,6 +1536,7 @@ $('auto-ask').onchange = () => {
   if (standalone) {
     autoAskRevision++;
     updateCloudAction();
+    if ($('auto-ask').checked && activeService === '本机 Codex') window.workbench.warmCloud().catch(error => toast(error.message));
     if ($('auto-ask').checked && automaticDual() && !conversationId && !conversationOptOut) return resetConversation(true);
   }
 };

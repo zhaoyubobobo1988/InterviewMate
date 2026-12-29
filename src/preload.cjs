@@ -1,14 +1,28 @@
 const { contextBridge, ipcRenderer } = require('electron');
+async function invokeLocal(channel, ...args) {
+  try {
+    return await ipcRenderer.invoke(channel, ...args);
+  } catch (error) {
+    throw new Error(error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, ''));
+  }
+}
 contextBridge.exposeInMainWorld('workbench', {
   getConfig: () => ipcRenderer.invoke('config:get'),
   configureCloud: value => ipcRenderer.invoke('cloud:configure', value),
   listCodexModels: () => ipcRenderer.invoke('cloud:codex-models'),
+  warmCloud: () => ipcRenderer.invoke('cloud:warm'),
+  installModel: source => invokeLocal('model:install', source),
+  cancelModel: () => ipcRenderer.invoke('model:cancel'),
+  onModelProgress: handler => ipcRenderer.on('model:progress', (_event, data) => handler(data)),
+  analyze: input => invokeLocal('analysis:start', input),
+  stopAnalysis: () => ipcRenderer.invoke('analysis:stop'),
+  onAnalysis: handler => ipcRenderer.on('analysis:progress', (_event, data) => handler(data)),
   resetConversation: enabled => ipcRenderer.invoke('conversation:reset', enabled),
   listMaterials: () => ipcRenderer.invoke('materials:list'),
-  importMaterials: () => ipcRenderer.invoke('materials:import'),
-  saveMaterial: item => ipcRenderer.invoke('materials:save', item),
+  importMaterials: () => invokeLocal('materials:import'),
+  saveMaterial: item => invokeLocal('materials:save', item),
   removeMaterial: name => ipcRenderer.invoke('materials:remove', name),
-  enableMaterials: enabled => ipcRenderer.invoke('materials:enable', enabled),
+  enableMaterials: (enabled, mode) => ipcRenderer.invoke('materials:enable', { enabled, mode }),
   setWindowPrivacy: enabled => ipcRenderer.invoke('window:privacy', enabled),
   saveAnswerSkill: value => ipcRenderer.invoke('skills:save', value),
   listServerKnowledge: () => ipcRenderer.invoke('server-knowledge:list'),
@@ -39,6 +53,7 @@ contextBridge.exposeInMainWorld('workbench', {
   installUpdate: () => ipcRenderer.invoke('update:install'),
   onUpdateStatus: callback => ipcRenderer.on('update:status', (_event, value) => callback(value)),
   onBusinessState: callback => { const listener = (_event, value) => callback(value); ipcRenderer.on('business:state', listener); return () => ipcRenderer.removeListener('business:state', listener); },
+  primeTranscription: pcm => ipcRenderer.invoke('audio:prime', pcm),
   transcribe: (pcm, options) => ipcRenderer.invoke('audio:transcribe', { pcm, ...options }),
   ask: (question, options) => ipcRenderer.invoke('answer:start', { question, ...options }),
   stopAnswer: id => ipcRenderer.invoke('answer:stop', id),

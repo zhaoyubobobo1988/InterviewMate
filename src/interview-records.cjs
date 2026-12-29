@@ -141,6 +141,7 @@ class InterviewRecords {
     const db = new InterviewRecordDatabase(path.join(folder, DATABASE));
     let cleanupFailed = false;
     try {
+      if (account === LOCAL_PROFILE) db.enableReviews();
       const indexed = db.audioPaths();
       for (const entry of await fs.readdir(folder, { withFileTypes: true })) {
         if (!entry.isFile() || (!AUDIO_TEMP.test(entry.name) && !(AUDIO_FILE.test(entry.name) && !indexed.has(entry.name)))) continue;
@@ -176,9 +177,14 @@ class InterviewRecords {
   get(account, id) {
     return this.run(account, db => {
       const record = db.get(id);
+      if (account === LOCAL_PROFILE) record.review = db.review(id);
       record.questions = record.questions.map(({ audioPath, ...question }) => ({ ...question, hasAudio: Boolean(audioPath) }));
       return record;
     });
+  }
+
+  saveReview(id, body) {
+    return this.run(LOCAL_PROFILE, db => db.saveReview(id, body));
   }
 
   begin(account, session) {
@@ -238,6 +244,10 @@ class InterviewRecords {
     return this.run(account, async (db, folder) => {
       const record = db.get(id);
       const zip = new JSZip();
+      if (account === LOCAL_PROFILE) {
+        const review = db.review(id);
+        if (review) zip.file('面试复盘.md', review + '\n');
+      }
       const elapsed = record.elapsedSeconds ?? (record.endedAt
         ? Math.max(0, Math.floor((Date.parse(record.endedAt) - Date.parse(record.startedAt)) / 1000)) : null);
       const sections = ['# 面试记录', '开场 ' + record.startedAt,

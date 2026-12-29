@@ -10,6 +10,7 @@
   <script src="audio.js" defer></script>
   <script src="knowledge.js" defer></script>
   <script src="materials.js" defer></script>
+  <script src="analysis.js" defer></script>
   <script src="renderer.js" defer></script>
 </head>
 <body>
@@ -113,6 +114,17 @@
         <span id="connection-note" class="connection-note" hidden></span>
         <label class="button secondary" title="让支持的截屏、录屏和屏幕共享跳过此窗口"><input id="window-privacy" type="checkbox" disabled>窗口隐私</label>
       </div>
+      <section id="model-setup" hidden aria-label="安装语音识别模型">
+        <div>
+          <h2>安装本机语音识别模型</h2>
+          <p>Qwen3-ASR 0.6B · 从 GitHub 下载约 879 MB，安装时需预留 2 GB。也可导入官方 .tar.bz2 压缩包。</p>
+          <p id="model-status" role="status"></p>
+          <progress id="model-progress" max="100" hidden aria-label="模型安装进度"></progress>
+        </div>
+        <button id="model-file" type="button" class="button secondary">导入压缩包</button>
+        <button id="model-download" type="button" class="button primary">下载并安装</button>
+        <button id="model-cancel" type="button" class="button quiet" hidden>取消</button>
+      </section>
       <section class="campus-bar" aria-label="面试语言与场次">
         <button id="interview-language" type="button" popovertarget="language-picker">
           本场面试语言 <strong id="language-name">中文</strong><span aria-hidden="true">⌄</span>
@@ -185,23 +197,31 @@
     </section>
     <section id="local-knowledge" class="view" hidden>
       <header class="page-header">
-        <div><h1>个人知识库</h1><p class="description">用 Markdown 整理简历、项目经历和岗位要求，也可以直接粘贴文字。</p></div>
+        <div><h1>个人知识库</h1><p class="description">导入简历、项目资料和岗位要求，或直接粘贴文字。原文件留在本机。</p></div>
         <span class="status-pill" id="materials-count"></span>
       </header>
       <fieldset id="materials-fields" disabled>
         <section class="kb-settings">
-          <label><input type="checkbox" id="materials-enabled" disabled aria-describedby="materials-note">每次提问都发送全部资料正文</label>
+          <label id="materials-mode-field" hidden>使用方式
+            <select id="materials-mode">
+              <option value="smart">智能检索 · 本机先查（推荐）</option>
+              <option value="full">全文上下文</option>
+              <option value="tool">Codex 自主检索</option>
+            </select>
+          </label>
+          <label><input type="checkbox" id="materials-enabled" disabled aria-describedby="materials-note">随题发送资料</label>
           <span id="materials-state" role="status"></span>
-          <p id="materials-note">开启后，手动和自动提问都会把下方所有正文发给当前云端模型。请先核对隐私信息，资料越长，每题的输入费用可能越高。</p>
+          <p id="materials-note"></p>
         </section>
         <section class="kb-content" aria-labelledby="materials-title">
           <div class="kb-line">
             <h2 id="materials-title">本机资料</h2>
+            <button class="button secondary" id="materials-profile" type="button" hidden>AI 整理资料</button>
             <button class="button secondary" id="materials-paste" type="button">新建或粘贴</button>
-            <button class="button primary" id="materials-import" type="button">导入 Markdown</button>
+            <button class="button primary" id="materials-import" type="button">导入文件</button>
           </div>
-          <p class="description">可多选 UTF-8 编码的 .md 或 .markdown 文件。同名资料会被替换，正文合计不超过 1 MiB。</p>
-          <p class="description">只读取 Markdown 原文，不加载图片或链接。修改本机副本后请重新开启随题发送。</p>
+          <p class="description">支持多选 PDF、Word（.docx）和 UTF-8 Markdown。每个文件最多 32 MiB，正文合计最多 1 MiB。</p>
+          <p class="description">提取 PDF 文字层、Word 正文和表格，扫描件请先做 OCR。同名资料会替换本机副本，修改后需重新开启随题发送。</p>
           <p id="materials-message" role="status"></p>
           <p id="materials-empty">还没有资料。点击“新建或粘贴”，写下你在一个项目里做过的事。</p>
           <ul class="kb-list" id="materials-list" aria-label="本机资料"></ul>
@@ -257,7 +277,7 @@
             <h2>云端回答</h2>
             <span id="cloud-status" class="status-pill" role="status">仅本机转写</span>
           </div>
-          <p class="field-note">提问会发送本题文字、回答风格和语言要求。开启知识库后还会发送全部资料正文。连续对话会附上本场近期问答，双路面试会包含麦克风转写的候选人发言。录音和其他场次的记录留在本机。</p>
+          <p class="field-note">提问会发送本题文字、回答风格和语言要求。开启知识库后会按所选方式附上相关片段或全部正文。连续对话会附上本场相关前文，双路面试会包含麦克风转写的候选人发言。录音留在本机。</p>
           <div class="cloud-source">
             <label>回答方式
               <select id="cloud-provider">
@@ -341,6 +361,7 @@
               <p class="history-id">场次 ID <code id="history-session-id"></code></p>
             </div>
             <div class="history-actions">
+              <button id="history-review" type="button" class="button secondary" hidden>智能复盘</button>
               <button id="history-export" type="button" class="button secondary">导出 ZIP</button>
               <button id="history-remove" type="button" class="button quiet">删除记录</button>
             </div>
@@ -378,6 +399,18 @@
       </section>
     </section>
   </main>
+  <dialog id="analysis-dialog" aria-labelledby="analysis-title">
+    <div class="dialog-heading"><h2 id="analysis-title"></h2><button class="dialog-close" id="analysis-close" type="button" aria-label="关闭">×</button></div>
+    <p class="description" id="analysis-note"></p>
+    <fieldset id="analysis-sources" hidden></fieldset>
+    <div id="analysis-output" class="answer-body scroll-area" hidden></div>
+    <div class="dialog-actions">
+      <span id="analysis-state" role="status"></span>
+      <button class="button quiet" id="analysis-stop" type="button" hidden>停止生成</button>
+      <button class="button secondary" id="analysis-start" type="button">发送并生成</button>
+      <button class="button primary" id="analysis-edit" type="button" hidden>核对并编辑</button>
+    </div>
+  </dialog>
   <div id="toast" class="toast" role="status" hidden></div>
 </body>
 </html>

@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { CodexAnswers } = require('../src/codex-answers.cjs');
 const { CloudAnswers } = require('../src/cloud-answers.cjs');
+const { LocalMaterials } = require('../src/local-materials.cjs');
 
 const selected = { provider: 'codex', model: 'test-model' };
 const context = { systemPrompt: '面试模拟', styleName: '简洁' };
@@ -105,9 +106,9 @@ test('Codex 每题隔离，双路前文与 Markdown 随题发送，只透传回�
   assert.equal(requests.at(-1).method, 'thread/unsubscribe');
 });
 
-test('检索试验只允许当前会话在提供的资料内查询一次，返回输入用量', async t => {
+test('自主检索只允许当前会话在提供的资料内查询一次，返回输入用量', async t => {
   const { codex, child, send, requests, notify } = await setup(t);
-  const { buildSearch } = require('../scripts/knowledge-bench/search.cjs');
+  const { buildSearch } = require('../src/material-search.cjs');
   const lookup = buildSearch([
     { id: 'F1-1', text: '无关的材料' },
     { id: 'F2-1', text: '图书借阅系统交付了 7 个模块' },
@@ -136,6 +137,71 @@ test('检索试验只允许当前会话在提供的资料内查询一次，返�
   notify('turn/completed', threadId, { turn: { status: 'completed' } });
   await done;
   assert.equal(usage.inputTokens, 111);
+});
+
+test('本机智能检索先给出来源，只发送命中片段，不能把 P95 数据拿来回答 P99', async t => {
+  const { cloud, child, notify, file, requests } = await setup(t);
+  await cloud.configure(selected);
+  const library = new LocalMaterials(file + '.docs');
+  await library.add([
+    { name: '不要发送此文件名.pdf', text: '## 第 3 页\n订单处理压测，响应 P95 从 7 秒降至 2 秒。\n## 隐私\n无关资料' },
+    { name: '交谈.md', text: '项目代号是橘子，物流运输。' },
+  ]);
+  const enabled = library.enable(true, 'smart');
+  const ask = async (question, dialogue = []) => {
+    const events = [];
+    const next = once(child, 'turn');
+    const reply = cloud.answer({ ...context, ...library.questionContext(enabled.activeId), dialogue }, question, event => events.push(event), AbortSignal.timeout(2000));
+    const [turn] = await next;
+    assert.deepEqual(events.map(e => e.type), ['start', 'local-evidence']);
+    assert.equal(requests.find(r => r.method === 'thread/start').params.dynamicTools.length, 0);
+    const { threadId } = turn;
+    notify('item/agentMessage/delta', threadId, { delta: '测试回答' });
+    notify('turn/completed', threadId, { turn: { status: 'completed' } });
+    await reply;
+    assert.doesNotMatch(turn.input[0].text, /不要发送此文件名|无关资料|物流运输/);
+    return { hits: events[1].hits, spoken: events[1].spoken, prompt: turn.input[0].text };
+  };
+  const hit = await ask('订单处理压测响应 P95 降至多少？');
+  assert.equal(hit.hits.length, 1);
+  assert.equal(hit.hits[0].heading, '第 3 页');
+  assert.match(hit.hits[0].excerpt, /7 秒降至 2 秒/);
+  assert.match(hit.prompt, /7 秒降至 2 秒/);
+  const absent = await ask('订单处理压测响应 P99 降至多少？');
+  assert.deepEqual(absent.hits, []);
+  assert.doesNotMatch(absent.prompt, /P95/);
+  const actual = [{ speaker: 'candidate', text: '我在这个项目里使用的代号是向日葵。' }];
+  const spoken = await ask('你刚才说的项目代号是什么？', actual);
+  assert.deepEqual(spoken.hits, []);
+  assert.match(spoken.spoken.excerpt, /向日葵/);
+  assert.match(spoken.prompt, /向日葵/);
+  const twoProjects = [
+    { speaker: 'candidate', text: '项目代号是向日葵。我负责的是订单模块。', recalled: true },
+    { speaker: 'interviewer', text: '代号是星星吗？' },
+    { speaker: 'candidate', text: '项目代号是荷花。' },
+  ];
+  const opening = await ask('面试一开始，你说的项目代号是什么？请只说代号。', twoProjects);
+  assert.equal(opening.spoken.excerpt, '项目代号是向日葵。');
+  assert.equal(opening.spoken.recalled, true);
+  const latest = await ask('你刚才说的项目代号是什么？', twoProjects);
+  assert.equal(latest.spoken.excerpt, '项目代号是荷花。');
+});
+
+test('自主检索等待期间切换资料，旧工具调用不返回任何新旧正文', async t => {
+  const { cloud, child, send, requests, file } = await setup(t);
+  await cloud.configure(selected);
+  const library = new LocalMaterials(file + '.docs');
+  await library.add([{ name: '个人笔记', text: '旧的项目数据' }]);
+  const next = once(child, 'turn');
+  const active = library.enable(true, 'tool');
+  const reply = cloud.answer({ ...context, ...library.questionContext(active.activeId) }, '我的项目是什么？', () => {}, AbortSignal.timeout(2000));
+  const [{ threadId }] = await next;
+  await library.add([{ name: '个人笔记', text: '更新后的工作经历' }]);
+  library.enable(true, 'tool');
+  send({ id: 177, method: 'item/tool/call', params: { threadId, tool: 'search_knowledge', arguments: { query: '项目数据' } } });
+  await assert.rejects(reply, /资料设置已变更/);
+  assert.equal(requests.find(r => r.id === 177).error.code, -32603);
+  assert.doesNotMatch(JSON.stringify(requests), /旧的项目数据|更新后的工作经历/);
 });
 
 test('并行 Codex 回答可单独停止，其他题继续，进程退出时不重发', async t => {

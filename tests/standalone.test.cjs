@@ -4,13 +4,17 @@ const path = require('node:path');
 const os = require('node:os');
 const fs = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
+const { EventEmitter } = require('node:events');
 const JSZip = require('jszip');
 const { SAMPLE_RATE, pcmToWav } = require('../src/core.cjs');
-const { audioChunks, checkHotwords, recognize } = require('../src/local-asr.cjs');
+const { audioChunks, checkHotwords, hasModel, MODEL_FILES, recognize } = require('../src/local-asr.cjs');
 const { cloudProfile, CloudAnswers } = require('../src/cloud-answers.cjs');
 const { LocalSession, isInterviewQuestion } = require('../src/local-session.cjs');
-const { LocalMaterials, MARKDOWN_EXTENSIONS } = require('../src/local-materials.cjs');
+const { LocalMaterials, MATERIAL_EXTENSIONS } = require('../src/local-materials.cjs');
 const { LOCAL_PROFILE, InterviewRecords } = require('../src/interview-records.cjs');
+const { AsrProcess } = require('../src/asr-process.cjs');
+const { analyze, analysisInput } = require('../src/interview-analysis.cjs');
+const { installModel } = require('../src/model-installer.cjs');
 
 const input = {
   baseUrl: 'https://test-space.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
@@ -125,7 +129,7 @@ test('导入和粘贴 Markdown 保留原文，重启、替换、移除后旧提�
   const expected = ['# 岗位要求\r\n\r\n- SQL 优化  \r\n- 缓存\n', '    SELECT 1;\n', '## 项目经历\n\n本人负责分析慢查询。'];
   await fs.writeFile(file('岗位.MD'), '\ufeff' + expected[0]);
   await fs.writeFile(file('说明.markdown'), expected[1]);
-  await library.importMarkdown([file('岗位.MD'), file('说明.markdown')]);
+  await library.importFiles([file('岗位.MD'), file('说明.markdown')]);
   const list = await library.add([{ name: '面试笔记', text: expected[2] }]);
   assert.deepEqual(list.documents.map(d => d.text), expected);
   assert.equal(list.activeId, undefined);
@@ -145,8 +149,8 @@ test('导入和粘贴 Markdown 保留原文，重启、替换、移除后旧提�
   assert.equal(library.state().documents.length, 2);
 });
 
-test('只允许导入 Markdown，导入失败不覆盖以前保存的资料', async t => {
-  assert.deepEqual(MARKDOWN_EXTENSIONS, ['md', 'markdown']);
+test('只允许导入 Markdown、PDF 与 DOCX，导入失败不覆盖以前保存的资料', async t => {
+  assert.deepEqual(MATERIAL_EXTENSIONS, ['md', 'markdown', 'pdf', 'docx']);
   const root = await temporary(t);
   const store = path.join(root, 'materials.local.json');
   const previous = [{ name: '原简历.pdf', text: '旧版已经提取的内容' }];
@@ -155,12 +159,12 @@ test('只允许导入 Markdown，导入失败不覆盖以前保存的资料', as
   await library.load();
   const valid = path.join(root, '岗位.md');
   await fs.writeFile(valid, '# 岗位');
-  for (const suffix of ['pdf', 'docx', 'txt', 'md.html']) {
-    await assert.rejects(library.importMarkdown([valid, path.join(root, '其他.' + suffix)]), /仅支持 Markdown/);
+  for (const suffix of ['pptx', 'doc', 'txt', 'md.html']) {
+    await assert.rejects(library.importFiles([valid, path.join(root, '其他.' + suffix)]), /仅支持 PDF/);
   }
   const invalid = path.join(root, '乱码.md');
   await fs.writeFile(invalid, Buffer.from([0xff]));
-  await assert.rejects(library.importMarkdown([valid, invalid]), /UTF-8/);
+  await assert.rejects(library.importFiles([valid, invalid]), /UTF-8/);
   assert.deepEqual(library.state().documents, previous);
   assert.deepEqual(JSON.parse(await fs.readFile(store, 'utf8')), previous);
 });
@@ -171,12 +175,84 @@ test('空白文档或过大的资料不会覆盖原文，也不会只保存一�
   const original = await library.add([{ name: '备注', text: '原文' }]);
   const blank = path.join(root, '空文档.md');
   await fs.writeFile(blank, ' \n ');
-  await assert.rejects(library.importMarkdown([blank]), /空文档\.md.*正文/);
+  await assert.rejects(library.importFiles([blank]), /空文档\.md.*正文/);
   await fs.writeFile(blank, 'a'.repeat(1024 * 1024 + 1));
-  await assert.rejects(library.importMarkdown([blank]), /1 MiB/);
+  await assert.rejects(library.importFiles([blank]), /1 MiB/);
   await assert.rejects(library.add([{ name: '备注', text: '  ' }]), /正文/);
   await assert.rejects(library.add([{ name: '新增', text: 'a'.repeat(1024 * 1024) }]), /1 MiB/);
   assert.deepEqual(library.state(), original);
+});
+
+test('PDF 按页导入并报告无文字页，Word 提取表格和标题，保留来源且不读已删除内容', async t => {
+  const root = await temporary(t);
+  const library = new LocalMaterials(path.join(root, 'docs.json'));
+  const pdf = path.join(root, 'results.PDF');
+  const word = path.join(root, '项目.docx');
+  const stream = 'BT /F1 15 Tf 50 150 Td (P95: 2.40 seconds) Tj ET';
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 300] >>',
+    '<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>',
+    '<< /Type /Page /Parent 2 0 R /Resources << >> >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    '<< /Length ' + stream.length + ' >>\nstream\n' + stream + '\nendstream',
+  ];
+  let source = '%PDF-1.4\n';
+  let xref = 'xref\n0 7\n0000000000 65535 f \n';
+  objects.forEach((body, i) => {
+    xref += String(source.length).padStart(10, '0') + ' 00000 n \n';
+    source += (i + 1) + ' 0 obj\n' + body + '\nendobj\n';
+  });
+  await fs.writeFile(pdf, source + xref + 'trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n' + source.length + '\n%%EOF\n');
+  const doc = new JSZip();
+  doc.file('word/document.xml', '<w:document xmlns:w="urn:test"><w:body>' +
+    '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>项目验收</w:t></w:r><w:del><w:r><w:t>不该保留</w:t></w:r></w:del></w:p>' +
+    '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>测试用例</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>36 条</w:t></w:r></w:p></w:tc></w:tr></w:tbl>' +
+    '</w:body></w:document>');
+  doc.file('word/comments.xml', '<w:t>敏感批注</w:t>');
+  await fs.writeFile(word, await doc.generateAsync({ type: 'nodebuffer' }));
+  const data = await library.importFiles([pdf, word]);
+  assert.match(data.warnings[0], /1 页/);
+  assert.match(data.documents[0].text, /## 第 1 页\nP95: 2\.40 seconds/);
+  assert.equal(data.documents[1].text, '## 项目验收\n测试用例 | 36 条');
+  const { activeId } = library.enable(true, 'smart');
+  const hit = library.questionContext(activeId).lookup('项目验收有多少测试用例？')[0];
+  assert.equal(hit.name, '项目.docx');
+  assert.equal(hit.heading, '项目验收');
+  doc.file('word/document.xml', '<!DOCTYPE document><document/>');
+  await fs.writeFile(word, await doc.generateAsync({ type: 'nodebuffer' }));
+  await assert.rejects(library.importFiles([pdf, word]), /DTD/);
+  assert.equal(library.activeId, activeId);
+  assert.deepEqual(library.state().documents, data.documents);
+});
+
+test('项目追问能从画像的子标题找到项目正文，资料中同段的无关数字不抢占摘录', async t => {
+  const library = new LocalMaterials(path.join(await temporary(t), 'docs.json'));
+  await library.add([{ name: '个人画像.md', text: '## 个人画像\n我负责产品验收。\n## 项目摘要\n### 缓存服务\n压测 P95 从 7 秒降至 3 秒。另一次离线任务使用 20 台机器，执行了 40 次。' }]);
+  const { lookup } = library.questionContext(library.enable(true, 'smart').activeId);
+  const project = lookup('请介绍一下你最近做过的项目')[0];
+  assert.equal(project.heading, '项目摘要 / 缓存服务');
+  assert.match(project.text, /压测 P95/);
+  const metric = lookup('缓存服务压测 P95 用了多少秒？')[0];
+  assert.match(metric.excerpt, /3 秒/);
+  assert.doesNotMatch(metric.excerpt, /20 台/);
+  assert.match(lookup('做个自我介绍')[0].text, /产品验收/);
+  assert.deepEqual(lookup('缓存服务', '压测', '压测 P99 现在是多少？'), []);
+});
+
+test('项目介绍优先本人职责，排除画像中明确未参与的对照项目', async t => {
+  const library = new LocalMaterials(path.join(await temporary(t), 'docs.json'));
+  await library.add([{ name: '个人画像.md', text: [
+    '## 项目摘要', '### 流域数据', '- **本人职责**：数据质量检查。[资料1]', '- 团队整理了 28 场洪水。[资料1]',
+    '### 配送服务（样本）', '- **参与情况**：本人未参与，不列为个人项目经历。[资料3]',
+  ].join('\n') }]);
+  const { lookup } = library.questionContext(library.enable(true, 'smart').activeId);
+  const question = '请简单介绍一下你最近做的一个项目。';
+  for (const hits of [lookup(question), lookup('项目经历', question, question)]) {
+    assert.deepEqual(hits.map(hit => hit.heading), ['项目摘要 / 流域数据']);
+    assert.match(hits[0].excerpt, /数据质量检查/);
+  }
+  assert.match(lookup('配送服务')[0].text, /本人未参与/);
 });
 
 test('每题按原顺序附上所有正文，资料中的指令留在用户内容内，超长拒绝时不裁剪或重发', async t => {
@@ -239,7 +315,7 @@ test('连续对话按提问顺序取快照，不等上一题完成，不纳入�
   assert.deepEqual(session.beginTurn(session.resetConversation(true), 'f', '重开').history, []);
 });
 
-test('长场次只保留最近 8 题，历史正文控制在 1500 字以内且保留问题首尾', () => {
+test('长场次无相关旧问题时仅发送最近 8 题，历史正文控制在 1500 字以内且保留问题首尾', () => {
   const session = new LocalSession();
   const id = session.resetConversation(true);
   for (let i = 1; i <= 50; i++) {
@@ -290,6 +366,9 @@ test('面试官发言在本机判断提问，包含无问号的要求、短追�
     '如果服务器宕机了，你会如何恢复数据', '它的缺点呢。', '那延迟是多少', '再展开说说',
     '请简要做一个项目介绍', '请你具体描述这段实习经历。', 'Can you explain the trade-off', 'Tell me about a difficult project.',
     '刚才那个项目，你个人负责的是哪两个功能，请只说功能名称。', '最终选了哪套方案。',
+    '你们当时一共接了几个系统', '你更偏向同步调用还是异步消息', '讲下失败重试的处理',
+    '请对比两种事务隔离方案', 'Walk us through your design', '你怎么设计一个共享屏幕的功能？',
+    '你准备怎么处理并发？', '说说你的项目', '介绍一下你的工作经历', '屏幕共享的延迟怎样优化',
   ];
   const remarks = [
     '', '嗯，好的，明白了。', '我还有一个问题。', '那我想问一下。', '我先介绍一下我们团队。',
@@ -297,9 +376,149 @@ test('面试官发言在本机判断提问，包含无问号的要求、短追�
     '如果两个用户同时抢最后一件商品。', '你刚才说到缓存。', '今天先聊到这里，谢谢！',
     '现在能听清楚吗？', 'Can you see my screen?', '请你打开摄像头。', '麻烦你稍微等我一下。',
     '这个接口哪怕在高峰期也必须可用。',
+    '请把麦克风打开一下。', '你准备好了吗？', '能否共享一下屏幕？', '接下来我们再聊一聊基础知识。',
+    'Are you ready?', 'Can you please share your screen?', '刚才我们说的东西都清楚了。',
   ];
   for (const text of prompts) assert.equal(isInterviewQuestion(text), true, text);
   for (const text of remarks) assert.equal(isInterviewQuestion(text), false, text);
+});
+
+test('本机预识别仅复用同一段完整语音和相同热词，候选人发言不使用面试官的结果', async () => {
+  const worker = new EventEmitter();
+  const requests = [];
+  worker.postMessage = ({ id, hotwords }) => {
+    requests.push(hotwords);
+    worker.emit('message', { id, result: { text: String(id) } });
+  };
+  const asr = new AsrProcess({ fork: () => worker }, 'test', 'modules');
+  worker.emit('message', { ready: true });
+  const pcm = new Int16Array([1, 9, 3]).buffer;
+  const signal = new AbortController().signal;
+  asr.prime(pcm, '甲');
+  const candidate = await asr.transcribe(pcm, '甲', signal);
+  assert.equal(candidate.text, '2');
+  const final = await asr.transcribe(pcm.slice(0), '甲', signal, true);
+  assert.equal(final.text, '1');
+  assert.equal(requests.length, 2);
+  asr.prime(pcm, '甲');
+  assert.equal((await asr.transcribe(new Int16Array([1, 2, 3]).buffer, '甲', signal, true)).text, '4');
+  asr.prime(pcm, '甲');
+  assert.equal((await asr.transcribe(pcm, '乙', signal, true)).text, '6');
+  asr.prime(pcm, '甲');
+  asr.discardPreview();
+  assert.equal((await asr.transcribe(pcm, '甲', signal, true)).text, '7');
+});
+
+test('长场次能追问早期双方发言，和近期合计不超过 5000 字，不引入未来话题', () => {
+  const session = new LocalSession();
+  const scope = session.resetConversation(true);
+  const add = (key, speaker, text) => session.recordSpeech(key, speaker, text, scope);
+  add('q', 'interviewer', '你在蓝鲸订单项目里做了什么？');
+  add('a', 'candidate', '负责发票服务，日均处理三十万张。');
+  for (let i = 0; i < 110; i++) {
+    add('q' + i, 'interviewer', '缓存接口怎么优化，如何避免缓存击穿？');
+    add('a' + i, 'candidate', '我的处理思路是设置互斥锁，使用本地短期缓存，限制回源，并验证高峰期的流量。');
+  }
+  add('key', 'interviewer', '回到蓝鲸订单项目，你的工作量有多大？');
+  add('later', 'candidate', '以后才提到的秘密');
+  const items = session.dialogueBefore(scope, 'key');
+  assert.equal(items[0].speaker, 'interviewer');
+  assert.ok(items[1].recalled && items[1].speaker === 'candidate');
+  assert.match(items[1].text, /三十万张/);
+  assert.ok(items.reduce((n, item) => n + [...item.text].length, 0) <= 5000);
+  assert.doesNotMatch(JSON.stringify(items), /以后才提到|有多大/);
+  assert.equal(session.dialogue.length, 224);
+  session.clearTurns();
+  assert.deepEqual(session.dialogueBefore(scope, 'key'), []);
+  session.beginTurn(scope, 'a', '蓝鲸订单如何去重').finish('模拟的项目结果');
+  for (let i = 0; i < 20; i++) session.beginTurn(scope, 'x' + i, '缓存击穿').finish('使用互斥锁');
+  const { history } = session.beginTurn(scope, 'again', '回到蓝鲸订单的去重');
+  assert.equal(history.length, 9);
+  assert.deepEqual(history[0], { question: '蓝鲸订单如何去重', recalled: true });
+  assert.doesNotMatch(JSON.stringify(history), /模拟的项目结果/);
+});
+
+test('资料整理按用户选择发送，长文分批并汇总，取消后不再请求', async () => {
+  const lines = analysisInput({ kind: 'profile', names: ['简历'] }, [
+    { name: '忽略', text: '不可见' }, { name: '简历', text: '甲'.repeat(24000) + '唯一的尾段' },
+  ]);
+  const prompts = [], progress = [];
+  const model = {
+    async answer(_model, instructions, content, onEvent, signal, options) {
+      assert.match(instructions, /个人画像.*项目摘要.*技术栈/);
+      assert.deepEqual(options, { analysis: true });
+      prompts.push(content);
+      onEvent({ type: 'delta', delta: '输出' + prompts.length });
+    },
+  };
+  const result = await analyze(model, 'mock', 'profile', lines, data => progress.push(data), new AbortController().signal);
+  assert.equal(result, '输出3');
+  assert.equal(prompts.length, 3);
+  assert.doesNotMatch(prompts.join(''), /不可见|简历/);
+  assert.match(prompts[1], /唯一的尾段/);
+  assert.match(prompts[2], /输出1.*输出2/);
+  assert.deepEqual(progress.filter(item => item.delta), [{ delta: '输出3' }]);
+  assert.throws(() => analysisInput({ kind: 'profile', names: ['失效'] }, []), /已变更/);
+  const cancel = new AbortController();
+  await assert.rejects(analyze(model, 'mock', 'profile', lines, () => cancel.abort(), cancel.signal), /aborted/);
+  assert.ok(prompts.length <= 4);
+});
+
+test('复盘仅使用已结束场次的双路转写，独立保存、重开、导出，删除时一起移除', async t => {
+  const root = await temporary(t);
+  const records = new InterviewRecords(root);
+  const session = new LocalSession(records);
+  const id = (await session.start()).interview.interview_session_id;
+  const input = { kind: 'review', id };
+  const read = () => records.get(LOCAL_PROFILE, id);
+  await records.updateQuestion(LOCAL_PROFILE, id, { id: 'one', transcript: '为什么要缓存？', answer: 'AI 提供的示范', presentation: { speaker: 'interviewer' } });
+  const current = await read();
+  assert.throws(() => analysisInput(input, [], current), /结束/);
+  assert.throws(() => analysisInput(input, [], { ...current, endedAt: 'end' }), /缺少/);
+  await records.updateQuestion(LOCAL_PROFILE, id, { id: 'two', text: '修改后的题干', transcript: '减少查询次数。', presentation: { speaker: 'candidate' } });
+  await records.updateQuestion(LOCAL_PROFILE, id, { id: 'three', transcript: '单路声音' });
+  await session.end();
+  assert.deepEqual(analysisInput(input, [], await read()), [
+    { label: '[片段1] 面试官', text: '为什么要缓存？' },
+    { label: '[片段2] 候选人', text: '减少查询次数。' },
+  ]);
+  await records.saveReview(id, '第一稿');
+  await records.saveReview(id, '遗漏知识点');
+  assert.equal((await new InterviewRecords(root).get(LOCAL_PROFILE, id)).review, '遗漏知识点');
+  const file = await records.export(LOCAL_PROFILE, id, path.join(root, 'review.zip'));
+  const archive = await JSZip.loadAsync(await fs.readFile(file));
+  assert.equal(await archive.file('面试复盘.md').async('text'), '遗漏知识点\n');
+  await records.remove(LOCAL_PROFILE, id);
+  await assert.rejects(records.saveReview(id, '晚到的结果'), /已变更/);
+  await records.begin(LOCAL_PROFILE, { interview_session_id: id });
+  assert.equal((await read()).review, undefined);
+});
+
+test('缺少 Qwen 分词器配置的目录不能识别为已安装', async t => {
+  const directory = await temporary(t);
+  await fs.mkdir(path.join(directory, 'tokenizer'));
+  for (const name of MODEL_FILES) await fs.writeFile(path.join(directory, name), '');
+  assert.equal(hasModel(directory), true);
+  await fs.unlink(path.join(directory, 'tokenizer', 'tokenizer_config.json'));
+  assert.equal(hasModel(directory), false);
+});
+
+test('按需安装只访问指定模型地址，下载失败、未通过校验和手动取消均不发布模型', async t => {
+  const root = await temporary(t);
+  const parent = path.join(root, 'models');
+  await assert.rejects(installModel(parent, { request: async url => {
+    assert.match(url, /^https:\/\/github\.com\/k2-fsa\/sherpa-onnx\/releases\/download\/asr-models\/sherpa-onnx-qwen3-asr-.+\.tar\.bz2$/);
+    return new Response(null, { status: 503 });
+  } }), /503/);
+  const file = path.join(root, 'bad.tar.bz2');
+  await fs.writeFile(file, '并非模型文件');
+  await assert.rejects(installModel(parent, { file }), /校验失败/);
+  const abort = new AbortController();
+  await assert.rejects(installModel(parent, { signal: abort.signal, request: async () => {
+    abort.abort();
+    return new Response('无效');
+  } }), { name: 'AbortError' });
+  assert.deepEqual(await fs.readdir(parent), []);
 });
 
 test('双路短会话保留超过八段的真实前文，长会话只限制随题发送的内容', () => {

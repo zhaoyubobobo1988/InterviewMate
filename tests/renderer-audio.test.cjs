@@ -31,7 +31,7 @@ async function workspace(workbench = {}, standalone = false) {
   }
   const context = {
     window: { location: { search: standalone ? '?standalone' : '' }, workbench: {
-      onAnswer() {}, onBusinessState() {}, onRecordWarning() {}, restoreAccount: () => new Promise(() => {}),
+      onAnswer() {}, onBusinessState() {}, onRecordWarning() {}, onModelProgress() {}, restoreAccount: () => new Promise(() => {}),
       getConfig: () => new Promise(() => {}),
       listLedger: async () => ({ entries: [] }), ...workbench } },
     document: {
@@ -241,6 +241,7 @@ test('自动采音中按 G 保留当前语音，停止后可用原采音按钮�
 
 test('全自动双路不需 G，合并短停顿，保留非提问发言，只有面试官问题触发回答', async () => {
   const heard = [], asked = [];
+  const previews = [], finals = [];
   const responses = [
     { text: '我先介绍面试流程。', isQuestion: false },
     { text: '你刚说到库存，怎么避免超卖？', isQuestion: true },
@@ -250,7 +251,9 @@ test('全自动双路不需 G，合并短停顿，保留非提问发言，只有
   const { context, elements } = await workspace({
     async startInterview() { return { local: true, interview: { interview_session_id: 'auto' } }; },
     async resetConversation(enabled) { return enabled ? 'conversation' : undefined; },
-    async transcribe(_pcm, { speaker, conversationId }) {
+    async primeTranscription(pcm) { previews.push(pcm); },
+    async transcribe(pcm, { speaker, conversationId }) {
+      finals.push(pcm);
       heard.push([speaker, conversationId]);
       return { ...responses[heard.length - 1], elapsedMs: 123 };
     },
@@ -277,6 +280,10 @@ test('全自动双路不需 G，合并短停顿，保留非提问发言，只有
   speak(system);
   await Promise.all(run('transcriptionQueues.values()'));
   assert.deepEqual(heard, ['interviewer','interviewer','candidate','interviewer'].map(s => [s, 'conversation']));
+  assert.equal(previews.length, 5);
+  assert.equal(finals[0], previews[0]);
+  assert.equal(finals[1], previews[3]);
+  assert.equal(finals[3], previews[4]);
   assert.deepEqual(asked, [responses[1].text, responses[3].text]);
   const [latest, candidate, first, intro] = elements.get('segments').children;
   assert.equal(latest.children.at(-1).children[1].attributes['aria-current'], 'true');
@@ -286,6 +293,28 @@ test('全自动双路不需 G，合并短停顿，保留非提问发言，只有
   assert.equal(intro.children.at(-1).children[1].hidden, false);
   await elements.get('capture').onclick();
   assert.ok(mic.stopping && system.stopping);
+});
+
+test('全自动双路保留重复转写，只回答一次；候选人作答后允许再问', async () => {
+  const asked = [];
+  const rows = ['缓存如何更新？', '缓存如何更新。', '使用删除策略。', '缓存如何更新？'];
+  const { context, elements } = await workspace({
+    async transcribe() { return { text: rows.shift(), isQuestion: true, elapsedMs: 4 }; },
+    async ask(question) { asked.push(question); },
+  }, true);
+  const run = code => vm.runInContext(code, context);
+  run("config={practice:{answerSkill:'test'}};answerSkills=[{id:'test',name:'测试'}];" +
+    "workspaceServices={asr:true}; showBusiness({local:true,interview:{interview_session_id:'auto'}});" +
+    "captureSource='dual-auto';cloudEnabled=true;$('auto-ask').checked=true");
+  for (const role of ['interviewer', 'interviewer', 'candidate', 'interviewer']) {
+    run("newSegment(new Int16Array(1600).buffer,'system','" + role + "',1200)");
+  }
+  await Promise.all(run('transcriptionQueues.values()'));
+  assert.equal(elements.get('segments').children.length, 4);
+  assert.deepEqual(asked, ['缓存如何更新？', '缓存如何更新？']);
+  const duplicate = elements.get('segments').children[2].children.at(-1);
+  assert.match(duplicate.children[0].textContent, /手动再问/);
+  assert.equal(duplicate.children[1].hidden, false);
 });
 
 test('双路明确关闭连续对话后，切换自动回答或 G 手动模式不会重新开启麦克风上下文', async () => {

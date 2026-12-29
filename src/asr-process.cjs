@@ -32,10 +32,33 @@ class AsrProcess {
     });
   }
 
-  async transcribe(pcm, hotwords, signal) {
+  prime(pcm, hotwords) {
+    if (this.pending.size) return;
+    const controller = new AbortController();
+    const task = this.transcribe(pcm, hotwords, controller.signal);
+    // Keep a failure for the final segment, even if it occurs before the pause is confirmed.
+    this.preview = { pcm, hotwords, controller, result: task.then(value => ({ value }), error => ({ error })) };
+  }
+
+  discardPreview() {
+    this.preview?.controller.abort();
+    this.preview = undefined;
+  }
+
+  async transcribe(pcm, hotwords, signal, usePreview = false) {
     await this.ready;
     signal.throwIfAborted();
     if (this.error) throw new Error(this.error);
+    if (usePreview && this.preview) {
+      const preview = this.preview;
+      this.preview = undefined;
+      if (preview.hotwords === hotwords && Buffer.from(preview.pcm).equals(Buffer.from(pcm))) {
+        const { value, error } = await preview.result;
+        signal.throwIfAborted();
+        if (error) throw error;
+        return value;
+      }
+    }
     const id = ++this.nextId;
     const task = Promise.withResolvers();
     this.pending.set(id, task);
