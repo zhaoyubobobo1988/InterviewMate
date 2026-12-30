@@ -32,8 +32,19 @@ class SpeechSegmenter {
         });
       }
     }
-    const end = this.silence >= (this.pause?.delay ?? this.options.silenceMs) && !this.options.deferEnd?.(this.silence);
-    if (!this.longAudioMode && (end || this.frames.length >= (this.options.maxFrames ?? 280))) this.flush();
+    if (this.longAudioMode) return;
+    if (this.frames.length >= (this.options.maxFrames ?? 280)) return this.flush();
+    const delay = this.pause?.delay ?? this.options.silenceMs;
+    if (this.silence < delay || this.options.deferEnd?.(this.silence)) return;
+    // Resumed speech in the last 20 ms can be lost in a quiet 100 ms frame.
+    // Wait one frame for confirmation without treating a click as speech.
+    if (this.pause && this.silence === delay) {
+      const tail = pcm.subarray(-320);
+      let energy = 0;
+      for (const value of tail) energy += value * value;
+      if (Math.sqrt(energy / tail.length) / 32768 >= this.options.threshold) return;
+    }
+    this.flush();
   }
   pcm(frames = this.frames) {
     const result = new Int16Array(frames.length * 1600);

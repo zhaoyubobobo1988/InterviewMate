@@ -6,6 +6,20 @@ const os = require('node:os');
 const http = require('node:http');
 const vm = require('node:vm');
 const core = require('../src/core.cjs');
+const { LOCAL_ANSWER_SKILLS, resolveSystemPrompt } = require('../src/answer-skills.cjs');
+
+test('本机口述和简短直答先给可用结论，保留自定义、专用格式和校园版风格', () => {
+  for (const answerSkill of ['interview', 'concise']) {
+    const prompt = resolveSystemPrompt({ answerSkill }, LOCAL_ANSWER_SKILLS);
+    assert.match(prompt, /第一句单独成段.*关键动作、数字或判断/);
+    assert.match(prompt, /只报结果、只写代码或指定格式/);
+    assert.doesNotMatch(core.resolveSystemPrompt({ answerSkill }), /前 16 个字/);
+  }
+  for (const answerSkill of ['explain', 'answer-notes', 'custom']) {
+    const practice = { answerSkill, systemPrompt: '仅输出两行。' };
+    assert.equal(resolveSystemPrompt(practice, LOCAL_ANSWER_SKILLS), core.resolveSystemPrompt(practice));
+  }
+});
 
 test('内置风格保留各自的表达特点，个人事实规则由服务端提供', () => {
   const expected = {

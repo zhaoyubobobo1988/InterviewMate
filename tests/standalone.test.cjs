@@ -9,7 +9,7 @@ const JSZip = require('jszip');
 const { SAMPLE_RATE, pcmToWav } = require('../src/core.cjs');
 const { audioChunks, checkHotwords, hasModel, MODEL_FILES, recognize } = require('../src/local-asr.cjs');
 const { cloudProfile, CloudAnswers } = require('../src/cloud-answers.cjs');
-const { LocalSession, isInterviewQuestion } = require('../src/local-session.cjs');
+const { LocalSession, isInterviewQuestion, interviewerSegment, followUpTarget } = require('../src/local-session.cjs');
 const { LocalMaterials, MATERIAL_EXTENSIONS } = require('../src/local-materials.cjs');
 const { LOCAL_PROFILE, InterviewRecords } = require('../src/interview-records.cjs');
 const { AsrProcess } = require('../src/asr-process.cjs');
@@ -371,11 +371,68 @@ test('面试官更换指令、自问自答或转述时，结合后续分句判�
     ['为什么不用再做一次去重？', '为什么不用再做一次去重？因为上游已经去重了。'],
     ['屏幕共享这块，怎么降低端到端延迟？', '可以帮我共享一下你的屏幕吗？'],
     ['我们的麦克风降噪应该怎么设计？', '你那边麦克风现在正常吗？'],
+    ['再往深了说一点。', '我们更看重的是你遇到问题时怎么思考。'],
+    ['请现场写一个最近最少使用的缓存。', '面试最后还会有一道手写代码题。'],
+    ['我这边断了一下，你刚才说延迟是多少？', '我这边断了一下，你还能听到吗？'],
+    ['你怎么处理重复请求？', '我本来想问问你怎么处理重复请求，刚才其实已经说过了。'],
+    ['这个方案为什么没上线，你可以解释一下吗？', '这个方案为什么没上线，我可以解释一下。'],
+    ['你为什么选这个框架，因为我没看懂这里的取舍。', '现在能听到我说话嘛？'],
+    ['Can you explain why?', 'Can you hear me clearly now?'],
   ];
   for (const [question, remark] of pairs) {
     assert.equal(isInterviewQuestion(question), true, question);
     assert.equal(isInterviewQuestion(remark), false, remark);
   }
+});
+
+test('短追问保留语音误识别的原文，候选人未作答或面试官自己要讲时不触发', () => {
+  const answer = [{ speaker: 'candidate', text: '索引减少了扫描量。' }];
+  const ask = (text, recent) => interviewerSegment(text, '', recent).isQuestion;
+  assert.equal(ask('大往深了说一点。', answer), true);
+  assert.equal(ask('大往深了说一点。', []), false);
+  assert.equal(ask('我往深了说一点。', answer), false);
+  assert.equal(ask('别往深了说一点。', answer), false);
+  assert.equal(ask('再往深了说一点。', []), true);
+  assert.equal(ask('嗯，然后呢？', answer), true);
+  assert.equal(ask('继续。', [...answer, { speaker: 'interviewer', text: '文，好的。' }]), true);
+  assert.equal(ask('继续。', [...answer, { speaker: 'interviewer', text: '接下来换个话题。' }]), false);
+  assert.equal(ask('具体数字。', answer), true);
+  assert.equal(ask('具体数字。', []), false);
+  assert.equal(ask('嗯，然后呢？', [{ speaker: 'candidate', text: '你好，能听见。' }]), false);
+  assert.equal(ask('继续，', answer), false);
+  const choice = [{ speaker: 'candidate', text: '我做过这两块。您想先听缓存还是数据库？' }];
+  assert.equal(ask('先讲缓存吧。', choice), true);
+  assert.equal(ask('先谈数据库。', choice), true);
+  assert.equal(ask('内存。', choice), false);
+  assert.equal(ask('数据库。', answer), false);
+});
+
+test('“继续”只标记刚才的候选人原话，不重复发送，不把原话拼进系统指令', async t => {
+  const root = await temporary(t);
+  const messages = [];
+  const cloud = new CloudAnswers(path.join(root, 'cloud.json'), {}, async (_url, options) => {
+    messages.push(...JSON.parse(options.body).messages);
+    return new Response('data: {"choices":[{"delta":{"content":"索引需要维护"}}]}\n\ndata: [DONE]\n\n',
+      { headers: { 'content-type': 'text/event-stream' } });
+  });
+  await cloud.configure(input);
+  const dialogue = [
+    { speaker: 'interviewer', text: '为什么加快查询？' },
+    { speaker: 'candidate', text: '每次写入有额外的索引维护成本。' },
+    { speaker: 'interviewer', text: '嗯，好的。' },
+  ];
+  const followUp = followUpTarget('继续。', dialogue);
+  assert.equal(followUp, dialogue[1]);
+  assert.equal(followUpTarget('再往深了说一点。', dialogue), followUp);
+  assert.equal(followUpTarget('换个问题，谈谈并发。', dialogue), undefined);
+  assert.equal(followUpTarget('继续。', []), undefined);
+  assert.equal(followUpTarget('继续。', [{ speaker: 'candidate', text: '可以，能听清楚。' }]), undefined);
+  await cloud.answer({ ...settings, dialogue, followUp }, '继续。', () => {}, new AbortController().signal);
+  assert.match(messages[0].content, /本次追问对象/);
+  assert.doesNotMatch(messages[0].content, /索引维护成本/);
+  assert.match(messages[1].content, /【本次追问对象】候选人实际发言.*索引维护成本/);
+  assert.equal(messages[1].content.match(/索引维护成本/g).length, 1);
+  assert.ok(messages[1].content.endsWith('## 本次问题\n继续。'));
 });
 
 test('面试官发言在本机判断提问，包含无问号的要求、短追问和英语', () => {

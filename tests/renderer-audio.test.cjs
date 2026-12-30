@@ -287,6 +287,31 @@ test('Smart Turn 复用预转写，预测只看最后 8 秒，接着说话或停
   assert.equal(predictions.length, 4);
 });
 
+test('Smart Turn 断句边缘有新语音时保留补充要求，孤立短音只多等一帧', async () => {
+  const { context } = await workspace({}, true);
+  const events = [], previews = [];
+  const seg = new context.window.SpeechSegmenter({
+    threshold: 0.015, silenceMs: 1200, predictTurn: async () => 0.98,
+    onPreview: pcm => previews.push(pcm),
+  }, (pcm, pause) => events.push({ pcm, pause }));
+  const onset = new Int16Array(1600);
+  onset.fill(900, 1280); // 20 ms above threshold, but 100 ms RMS is only 0.0123.
+  const pushOnset = () => seg.push(onset, Math.sqrt(0.2) * 900 / 32768);
+  frames(seg, 20, true);
+  frames(seg, 7);
+  await Promise.resolve();
+  pushOnset();
+  assert.equal(events.length, 0);
+  frames(seg, 10, true);
+  frames(seg, 7);
+  await Promise.resolve();
+  pushOnset();
+  assert.equal(events.length, 0);
+  frames(seg, 1);
+  assert.equal(previews.length, 2);
+  assert.deepEqual(events, [{ pcm: previews[1], pause: 900 }]);
+});
+
 test('全自动默认用 Smart Turn 独立判停，短回答不抢在问题前面，暂停可切回固定静音，G 模式不调用模型', async () => {
   const roles = [], requests = [];
   let prepared = 0;
@@ -481,18 +506,22 @@ test('全自动双路保留重复转写，只回答一次；候选人作答后�
 });
 
 async function codexInterview(t) {
-  const { interviewerSegment } = require('../src/local-session.cjs');
+  const { LocalSession, interviewerSegment } = require('../src/local-session.cjs');
+  const session = new LocalSession();
   const calls = [];
   let next, onAnswer;
   const { context, elements } = await workspace({
     onAnswer(callback) { onAnswer = callback; },
-    async transcribe(_pcm, { speaker, prefix }) {
-      return { text: next, ...(speaker === 'interviewer' && interviewerSegment(next, prefix)), elapsedMs: 1 };
+    async transcribe(_pcm, { id, speaker, prefix, conversationId }) {
+      const recent = session.dialogue.slice(-2);
+      const inDialogue = session.recordSpeech(id, speaker, next, conversationId);
+      return { text: next, inDialogue, elapsedMs: 1,
+        ...(speaker === 'interviewer' && interviewerSegment(next, prefix, inDialogue ? recent : undefined)) };
     },
     async ask(question, { id }) { calls.push({ question, id, time: Date.now() }); return { started: true }; },
     async stopAnswer() {},
     async warmCloud() {},
-    async resetConversation() { return randomUUID(); },
+    async resetConversation(enabled) { return session.resetConversation(enabled); },
   }, true);
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10000 });
   Object.assign(context, { setTimeout, clearTimeout, performance: { now: () => Date.now() } });
@@ -513,6 +542,57 @@ async function codexInterview(t) {
   const finish = (event = { type: 'done' }) => onAnswer({ id: calls.at(-1).id, ...event });
   return { speak, calls, finish, auto, elements };
 }
+
+test('省略主语的追问要有本人作答，设备确认和面试官自述不算，清空对话后不再引用', async t => {
+  const { speak, calls, finish, elements } = await codexInterview(t);
+  await speak('我先介绍一下团队。');
+  await speak('然后呢？');
+  await speak('好的，能听到。', 'candidate');
+  await speak('继续。');
+  assert.equal(calls.length, 0);
+  await speak('我们先查了慢查询日志。', 'candidate');
+  await speak('嗯，好的。');
+  await speak('继续。');
+  assert.deepEqual(calls.map(c => c.question), ['继续。']);
+  finish();
+  t.mock.timers.tick(3100);
+  await speak('我做了索引优化。', 'candidate');
+  await elements.get('conversation-clear').onclick();
+  await speak('然后呢？');
+  assert.equal(calls.length, 1);
+  await speak('您想听缓存还是数据库？', 'candidate');
+  await speak('数据库。');
+  assert.equal(calls[1].question, '数据库。');
+  finish();
+  t.mock.timers.tick(3100);
+  await speak('您想听缓存还是数据库？', 'candidate');
+  await speak('先休息一下。');
+  await speak('数据库。');
+  assert.equal(calls.length, 2);
+  await speak('我先把接口拆开。', 'candidate');
+  const conversation = elements.get('conversation-enabled');
+  conversation.checked = false;
+  await conversation.onchange();
+  await speak('我做了慢查询分析。', 'candidate');
+  await speak('继续。');
+  await speak('如何验证结果？');
+  assert.deepEqual(calls.map(c => c.question), ['继续。', '数据库。', '如何验证结果？']);
+});
+
+test('自动回答从首个正文片段计时，格式符不抢首字，短答即时展示', async t => {
+  const { speak, finish, elements } = await codexInterview(t);
+  await speak('用什么方式防止重复扣款？');
+  const [, , body, status] = elements.get('answers').children.at(-1).children;
+  finish({ type: 'delta', delta: '**' });
+  assert.equal(body.children.length, 0);
+  t.mock.timers.tick(500);
+  finish({ type: 'delta', delta: '幂等键**', firstMs: 500 });
+  assert.equal(body.children[0].children[1].textContent, '幂等键');
+  assert.match(status.textContent, /问完→首字约 1700 ms/);
+  t.mock.timers.tick(300);
+  finish({ type: 'done', firstMs: 500, totalMs: 800 });
+  assert.match(status.textContent, /问完→首字约 1700 ms.*短答完成约 2000 ms/);
+});
 
 test('原 60 条逐条重放，使用本地判断和实际工作台提交路径，等待或忽略的片段不会延迟补发', async t => {
   const samples = require('./fixtures/interview-intent.json');

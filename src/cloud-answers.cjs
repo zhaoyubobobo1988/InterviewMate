@@ -21,7 +21,7 @@ function cloudProfile({ baseUrl, model, apiKey }) {
   return { baseUrl: url.origin + route, model, apiKey, bailian };
 }
 
-function questionWithContext(materials, history, question, dialogue) {
+function questionWithContext(materials, history, question, dialogue, followUp) {
   const sections = materials.map((text, index) => {
     // A code example inside the document must not close the surrounding Markdown fence.
     let fence = '~~~';
@@ -38,8 +38,9 @@ function questionWithContext(materials, history, question, dialogue) {
     sections.push('## 本场前文（从早到晚）\n' + previous.join('\n'));
   }
   if (dialogue?.length) {
-    const lines = dialogue.map(({ speaker, text, recalled }) =>
-      (recalled ? '较早摘录 · ' : '') + (speaker === 'candidate' ? '候选人实际发言 ' : '面试官 ') + JSON.stringify(text));
+    const lines = dialogue.map(entry =>
+      (entry.recalled ? '较早摘录 · ' : '') + (entry === followUp ? '【本次追问对象】' : '') +
+      (entry.speaker === 'candidate' ? '候选人实际发言 ' : '面试官 ') + JSON.stringify(entry.text));
     sections.push('## 双路对话（从早到晚）\n' + lines.join('\n'));
   }
   sections.push('## 本次问题\n' + question);
@@ -104,7 +105,7 @@ class CloudAnswers {
     return this.status();
   }
 
-  async answer({ systemPrompt, styleName, materials = [], history = [], dialogue, retrieval, lookup }, question, onEvent, signal) {
+  async answer({ systemPrompt, styleName, materials = [], history = [], dialogue, followUp, retrieval, lookup }, question, onEvent, signal) {
     if (!this.profile) throw new Error('请先在设置中启用云端回答');
     signal.throwIfAborted();
     const { baseUrl, apiKey, model, bailian } = this.profile;
@@ -129,7 +130,8 @@ class CloudAnswers {
         '若问题涉及候选人本人的经历，只能引用候选人实际发言或个人资料中的事实。' +
         '用已有事实给出完整口语短答，未提供的细节直接省略，完全没有依据时请简短说明缺少什么。不要输出填空模板或编造经历。';
     }
-    const content = count || history.length || dialogue ? questionWithContext(materials, history, question, dialogue) : question;
+    if (followUp) instructions += '\n本题只展开标有【本次追问对象】的候选人发言。首句就解释其中最后一个观点的机制、代价或例子。省略“我再补充”等过渡语，不要重答前面的问题。举例必须明确是假设，不能当成个人经历。';
+    const content = count || history.length || dialogue ? questionWithContext(materials, history, question, dialogue, followUp) : question;
     const recalledCount = (dialogue ?? history).filter(item => item.recalled).length;
     onEvent({ type: 'start', model, styleName, ...(count && { materialCount: count }), ...(recalledCount && { recalledCount }),
       ...(retrieval && { retrieval }),

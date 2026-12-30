@@ -403,8 +403,8 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent); }
 .answer-body h4 { font-size: 15px; color: #573720; margin: 12px 0 3px; }
 .answer-body h4:first-child { margin-top: 0; }
 .answer-body code { background: #f7ecde; color: #79391d; padding: 1px 3px; border-radius: 3px; font-size: 0.96em; }
-.answer-item.has-answer .answer-body > p:first-child:not([class]) { color: #382b20; font-size: 16px; font-weight: 550; line-height: 1.65; }
-.answer-item.has-answer .answer-body strong { color: #803b22; background: #fff0ce; }
+.answer-item:is(.auto-question, .has-answer) .answer-body > p:first-child:not([class]) { color: #382b20; font-size: 16px; font-weight: 550; line-height: 1.65; }
+.answer-item:is(.auto-question, .has-answer) .answer-body strong { color: #803b22; background: #fff0ce; }
 .local-evidence { margin: 0 0 12px; border-left: 3px solid #b68149; padding: 7px 11px; background: #faf5eb; font-size: 12px; line-height: 1.6; color: #62513e; overflow-wrap: anywhere; }
 .local-evidence summary { cursor: pointer; color: #824024; font-weight: 600; }
 .local-evidence strong { display: block; margin-top: 5px; }

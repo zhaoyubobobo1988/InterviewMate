@@ -14,7 +14,7 @@ const { ServerAnswers } = require('./server-answers.cjs');
 const { BusinessSession } = require('./business-session.cjs');
 const { createCampusConnection, loadCampusConnection } = require('./campus-connection.cjs');
 const { InterviewRecords, LOCAL_PROFILE } = require('./interview-records.cjs');
-const { LocalSession, interviewerSegment } = require('./local-session.cjs');
+const { LocalSession, interviewerSegment, followUpTarget } = require('./local-session.cjs');
 const { LocalMaterials, MATERIAL_EXTENSIONS } = require('./local-materials.cjs');
 const { CloudAnswers } = require('./cloud-answers.cjs');
 const { analyze, analysisInput } = require('./interview-analysis.cjs');
@@ -197,7 +197,8 @@ function timedEvents(controller, id) {
     answerRequestId ??= event.answer_request_id;
     if (event.type === 'queued') queuedMs = totalMs;
     if (event.type === 'start') modelStartMs = totalMs;
-    if (event.type === 'delta' && event.delta.trim()) firstMs ??= totalMs;
+    // A standalone Markdown stream may start with a separate bold or code marker.
+    if (event.type === 'delta' && (standalone ? /[^\s*#`]/u.test(event.delta) : event.delta.trim())) firstMs ??= totalMs;
     if (event.type === 'done' || event.type === 'error') {
       logRequest('answer:stream', event.type === 'done' ? 'ok' : 'failed', {
         answerRequestId, queuedMs, modelStartMs, firstMs, totalMs, code: event.code, transportCode: event.transportCode,
@@ -650,9 +651,10 @@ if (primaryInstance) app.whenReady().then(async () => {
         ? await localAsr.transcribe(input.pcm, config.asr.hotwords, controller.signal, speaker === 'interviewer')
         : await transcribeResult(provider, pcm, controller.signal, input.id, fetchService);
       const language = typeof result.language === 'string' ? result.language : undefined;
-      let inDialogue = false;
+      let inDialogue = false, recent;
       if (speaker && business.interview?.interview_session_id === provider.interviewId) {
         const scope = input.materialsId === materials?.activeId ? input.conversationId : undefined;
+        if (speaker === 'interviewer' && input.prefix !== undefined) recent = business.dialogue.slice(-2);
         inDialogue = business.recordSpeech(input.id, speaker, result.text, scope);
       }
       rememberRecord(account, records.updateQuestion(account, provider.interviewId, {
@@ -661,7 +663,7 @@ if (primaryInstance) app.whenReady().then(async () => {
       }));
       return {
         text: result.text, language, requestId: result.request_id, elapsedMs: Math.round(performance.now() - start), inDialogue,
-        ...(speaker === 'interviewer' && interviewerSegment(result.text, input.prefix)),
+        ...(speaker === 'interviewer' && interviewerSegment(result.text, input.prefix, inDialogue ? recent : undefined)),
       };
     } finally { asrControllers.delete(controller); }
   });
@@ -685,6 +687,9 @@ if (primaryInstance) app.whenReady().then(async () => {
     if (speaker === 'interviewer') {
       presentation.speaker = speaker;
       context.dialogue = business.dialogueBefore(scope, id);
+      if (!presentation.chinese && ['interview', 'concise'].includes(config.practice.answerSkill)) {
+        context.followUp = followUpTarget(question, context.dialogue);
+      }
     }
     const turn = standalone && !speaker && business.beginTurn(scope, id, question);
     if (turn) context.history = turn.history;

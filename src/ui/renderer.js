@@ -1197,11 +1197,12 @@ window.workbench.onAnswer(event => {
     if (event.dialogueCount) card.tag.textContent += ' · 双路前文 ' + event.dialogueCount + ' 段';
     if (event.recalledCount) card.tag.textContent += '（含早前摘录 ' + event.recalledCount + ' 段）';
   } else if (event.type === 'delta') {
-    if (card.speechEnd != null && card.speechFirstMs == null && event.delta.trim()) {
+    card.content += event.delta;
+    if (standalone && !card.options.chinese && event.firstMs == null) return;
+    if (card.speechEnd != null && card.speechFirstMs == null && event.firstMs != null) {
       card.speechFirstMs = Math.round(performance.now() - card.speechEnd);
     }
-    card.content += event.delta;
-    if (standalone && card.speechLeadMs == null && card.content.replace(/[\s*]/g, '').length >= 16) {
+    if (standalone && card.speechLeadMs == null && card.content.replace(/[\s*#`]/g, '').length >= 16) {
       card.article.classList.add('has-answer');
       if (card.speechEnd != null) card.speechLeadMs = Math.round(performance.now() - card.speechEnd);
     }
@@ -1219,7 +1220,8 @@ window.workbench.onAnswer(event => {
       card.line.append(fragment);
       card.liveMeaning?.append(fragment);
     } else renderAnswerText(card.body, card.content);
-    card.status.textContent = `生成中 · 首字 ${event.firstMs} ms`;
+    card.status.textContent = card.speechFirstMs == null ? `生成中 · 首字 ${event.firstMs} ms`
+      : `生成中 · 问完→首字约 ${card.speechFirstMs} ms`;
   } else if (['done', 'error', 'cancelled'].includes(event.type)) {
     finishCard(event.id, event);
   }

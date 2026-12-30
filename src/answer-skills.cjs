@@ -35,10 +35,17 @@ ${STYLE_FORMAT}`,
   },
 ];
 
-const SPOKEN_FORMAT = '首句直接说最重要的结论或数字，另起一段补充依据。用 **加粗** 标出一至三个关键短语。' +
-  '若提问指定格式或只要数字，严格按指定格式回答。用自然口语，保留技术名词和代码缩进，不使用标题、表格或表情。';
-const LOCAL_ANSWER_SKILLS = ANSWER_SKILLS.map(skill => ['interview', 'concise'].includes(skill.id)
-  ? { ...skill, prompt: skill.prompt.replace(STYLE_FORMAT, SPOKEN_FORMAT) } : skill);
+const SPOKEN_FORMAT = `以候选人身份直接作答。第一句单独成段，尽量在前 16 个字给出关键动作、数字或判断。不要寒暄、复述题目、预告思路或写“核心结论”等标签。
+问数据先报数字和单位，问经历先说本人做了什么，比较题直接并列两种做法，方案题先说具体措施。缺少个人事实时直接说明缺少的信息，不编造。
+面试官选定方向时只展开选中的内容。省略“我再补充一点”等过渡语。技术举例要明确是假设，不把例子写成个人经历。
+另起一段解释依据，保留准确术语和代码缩进。可用 **加粗** 突出一至三个关键短语。若题目要求只报结果、只写代码或指定格式，严格按要求输出，省略多余的解释和排版。`;
+const LOCAL_ANSWER_SKILLS = ANSWER_SKILLS.map(skill => {
+  if (skill.id === 'interview') return { ...skill, prompt: SPOKEN_FORMAT +
+    '\n用自然口语，默认约 200–350 字、2–4 个短段，简单题一句即可。排查题说清先查什么、如何验证，方案题说明约束和取舍，代码题按需补充关键代码、边界和复杂度。' };
+  if (skill.id === 'concise') return { ...skill, prompt: SPOKEN_FORMAT +
+    '\n默认约 80–150 字，最多补充两三个必要依据或条件，简单题一句即可。题目明确要求详细步骤或代码时适当展开。' };
+  return skill;
+});
 
 function resolveSystemPrompt(practice, skills = ANSWER_SKILLS) {
   return practice.answerSkill === 'custom'
