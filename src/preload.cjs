@@ -59,6 +59,7 @@ contextBridge.exposeInMainWorld('workbench', {
   getInterviewAudio: (id, questionId) => ipcRenderer.invoke('records:audio', { id, questionId }),
   saveInterviewAudio: (id, questionId) => ipcRenderer.invoke('records:save-audio', { id, questionId }),
   exportInterviewRecord: id => ipcRenderer.invoke('records:export', id),
+  exportDialogue: id => invokeLocal('records:export-dialogue', id),
   removeInterviewRecord: id => ipcRenderer.invoke('records:remove', id),
   exportDiagnostics: () => ipcRenderer.invoke('diagnostics:export'),
   installUpdate: () => ipcRenderer.invoke('update:install'),

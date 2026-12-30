@@ -13,7 +13,7 @@ const { BilingualStream } = require('./bilingual-stream.cjs');
 const { ServerAnswers } = require('./server-answers.cjs');
 const { BusinessSession } = require('./business-session.cjs');
 const { createCampusConnection, loadCampusConnection } = require('./campus-connection.cjs');
-const { InterviewRecords, LOCAL_PROFILE } = require('./interview-records.cjs');
+const { InterviewRecords, LOCAL_PROFILE, dialogueMarkdown } = require('./interview-records.cjs');
 const { LocalSession, interviewerSegment, followUpTarget } = require('./local-session.cjs');
 const { LocalMaterials, MATERIAL_EXTENSIONS, folderFiles } = require('./local-materials.cjs');
 const { CloudAnswers } = require('./cloud-answers.cjs');
@@ -539,6 +539,17 @@ async function startStandalone() {
       return materials.enable(enabled, mode, status.provider === 'codex');
     });
   }
+  handle('records:export-dialogue', async id => {
+    if (!isRequestId(id)) throw new Error('无效的场次编号');
+    const markdown = dialogueMarkdown(await records.get(LOCAL_PROFILE, id));
+    const selected = await dialog.showSaveDialog(window, {
+      title: '仅导出面试官和我的实际发言', defaultPath: '面试问答.md',
+      filters: [{ name: 'Markdown', extensions: ['md'] }],
+    });
+    if (selected.canceled) return null;
+    await fs.writeFile(selected.filePath, markdown, { mode: 0o600 });
+    return selected.filePath;
+  });
   handle('analysis:stop', () => analysis?.abort());
   handle('analysis:start', async input => {
     if (analysis) throw new Error('已有整理任务正在进行');

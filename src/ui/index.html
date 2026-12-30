@@ -63,7 +63,7 @@
       <button class="nav" data-view="skills" title="回答风格与热词"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5z"/></svg><span class="nav-label">回答风格与热词</span></button>
       <button class="nav" data-view="knowledge" title="知识库"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5c-3-2-6-2-9-1v15c3-1 6-1 9 1 3-2 6-2 9-1V4c-3-1-6-1-9 1zM12 5v15"/></svg><span class="nav-label">知识库</span></button>
       <button class="nav" data-view="settings" title="设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg><span class="nav-label">设置</span></button>
-      <button class="nav" data-view="interview-history" title="面试记录">
+      <button class="nav" id="history-nav" data-view="interview-history" title="面试记录">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3.5 2"/></svg>
         <span class="nav-label">面试记录</span>
       </button>
@@ -167,12 +167,12 @@
       </section>
       <div class="workspace-grid">
         <section class="panel transcript-panel" aria-labelledby="transcript-heading">
-          <div class="panel-header"><h2 id="transcript-heading">识别与提问 <span id="segment-count">0</span></h2><span id="segmentation-mode" class="muted" role="status">按停顿分句</span></div>
+          <div class="panel-header"><h2 id="transcript-heading"><span id="transcript-label">识别与提问</span> <span id="segment-count">0</span></h2><span id="segmentation-mode" class="muted" role="status">按停顿分句</span></div>
           <div id="segments" class="scroll-area" role="region" aria-label="识别与提问列表" tabindex="0"><div id="transcript-empty" class="empty-state"><svg viewBox="0 0 48 48" aria-hidden="true"><rect x="18" y="7" width="12" height="23" rx="6"/><path d="M12 23a12 12 0 0024 0M24 35v7M18 42h12"/></svg><h3>先听一个问题</h3><p>点击「开始面试」后自动采音，识别文字会出现在这里。</p></div></div>
           <div class="panel-footer">16 kHz · 单声道 · 每帧 100 ms</div>
         </section>
         <section class="panel answer-panel">
-          <div class="panel-header"><div class="answer-heading"><h2>回答工作区</h2><span id="workspace-skill" class="small-pill">自定义</span></div><button id="stop-answer" class="text-button" disabled>停止生成</button></div>
+          <div class="panel-header"><div class="answer-heading"><h2 id="answers-label">回答工作区</h2><span id="workspace-skill" class="small-pill">自定义</span></div><button id="stop-answer" class="text-button" disabled>停止生成</button></div>
           <div id="answers" class="scroll-area">
             <div id="answer-empty" class="empty-state"><span class="empty-spark" aria-hidden="true">✳</span><h3>等待问题</h3><p>从识别记录里选择要回答的问题。</p></div>
           </div>
@@ -411,6 +411,7 @@
               <p class="history-id">场次 ID <code id="history-session-id"></code></p>
             </div>
             <div class="history-actions">
+              <button id="history-dialogue" type="button" class="button primary" title="仅含面试官和我的转写，不含 AI 回答、复盘和录音" hidden>导出问答 MD</button>
               <button id="history-review" type="button" class="button secondary" hidden>智能复盘</button>
               <button id="history-export" type="button" class="button secondary">导出 ZIP</button>
               <button id="history-remove" type="button" class="button quiet">删除记录</button>

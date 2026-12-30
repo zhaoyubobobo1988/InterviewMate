@@ -998,6 +998,35 @@ test('掉线时仍能复盘本机记录，重新验证后恢复在线功能', as
   assert.equal(elements.get('kb-server-fields').disabled, false);
 });
 
+test('本场看板面试中隐藏历史，暂停不清空，结束后按场导出问答，下一场从空白开始', async () => {
+  const entry = { id: 'a', startedAt: 0, endedAt: 1, questions: [
+    { id: 'q', text: '怎么评测？', presentation: { speaker: 'interviewer' } },
+  ] };
+  const exported = [];
+  const { context, elements } = await workspace({
+    async listInterviewRecords() { return { entries: [entry], storageBytes: 0 }; },
+    async getInterviewRecord() { return entry; },
+    async exportDialogue(id) { exported.push(id); },
+  }, true);
+  const run = code => vm.runInContext(code, context);
+  run("showBusiness({local:true,interview:{interview_session_id:'a'}})");
+  assert.equal(elements.get('history-nav').hidden, true);
+  assert.equal(run("showView('interview-history')"), false);
+  run("transcriptCard('system',32000,'interviewer');transcriptCard('microphone',32000,'candidate');answerCards.set('q',{});showBusiness(business)");
+  assert.equal(run('segmentCount'), 2);
+  assert.equal(elements.get('segments').children[0].dataset.speaker, 'candidate');
+  run('showBusiness({local:true})');
+  assert.equal(elements.get('history-nav').hidden, false);
+  await run('openInterviewHistory()');
+  assert.equal(elements.get('history-dialogue').hidden, false);
+  await elements.get('history-dialogue').onclick();
+  assert.deepEqual(exported, ['a']);
+  run("showBusiness({local:true,interview:{interview_session_id:'b'}})");
+  assert.equal(run('segmentCount + answerCards.size'), 0);
+  assert.equal(elements.get('segments').firstElementChild, elements.get('transcript-empty'));
+  assert.equal(elements.get('answers').firstElementChild, elements.get('answer-empty'));
+});
+
 test('面试记录按场次折叠，选题切换详情，忽略已收起场次迟到的读取结果', async () => {
   const recent = { id: 'recent', startedAt: 1000, questions: [
     { id: 'one', text: '介绍项目', answer: '项目概况' },

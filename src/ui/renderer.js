@@ -28,6 +28,11 @@ if (standalone) {
   $('long-audio-key').hidden = false;
   $('cloud-action').hidden = $('cloud-form').hidden = false;
   $('conversation-tools').hidden = false;
+  $('transcript-label').textContent = '本场对话';
+  $('segments').setAttribute('aria-label', '本场对话');
+  $('answers-label').textContent = 'AI 参考回答';
+  $('history-export').textContent = '完整备份 ZIP';
+  $('history-export').title = '包含文字记录、AI 参考回答、录音和已保存的复盘';
   window.workbench.onModelProgress(({ phase, percent }) => {
     if (!$('model-file').disabled) return;
     $('model-status').textContent = phase + (percent == null ? '…' : ' · ' + percent + '%');
@@ -65,6 +70,7 @@ let answerSkills = [], customSystemPrompt = '';
 let interviewLanguages = [], interviewLanguage = 'zh';
 const automaticAnswers = new Map();
 const answerCards = new Map();
+const emptyTranscript = $('transcript-empty'), emptyAnswers = $('answer-empty');
 let selectedAnswer;
 let historySession, historyRecord, historyQuestion, historyAudioUrl, historyRequest = 0;
 
@@ -114,6 +120,7 @@ function updateStopButton() { $('stop-answer').disabled = !answering && !automat
 
 function toast(message) { $('toast').textContent = message; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').hidden = true; }, 6500); }
 function showView(name) {
+  if (standalone && business.interview && name === 'interview-history') return false;
   if (!standalone && !business.username) name = 'campus-access';
   if (name !== 'settings') audioCheck?.abort();
   $('sidebar-quota-popover').hidePopover();
@@ -337,6 +344,16 @@ function showBusiness(value) {
   const { username, balance, balanceRefreshFailed, interview, settlement, endPending } = business;
   const signedIn = Boolean(username);
   const sceneEnded = hadInterview && (!interview || hadInterview.interview_session_id !== interview.interview_session_id);
+  if (standalone) {
+    $('history-nav').hidden = Boolean(interview);
+    if (interview && (!hadInterview || sceneEnded) && segmentCount) {
+      $('segments').replaceChildren(emptyTranscript);
+      $('answers').replaceChildren(emptyAnswers);
+      $('segment-count').textContent = segmentCount = 0;
+      answerCards.clear();
+      selectedAnswer = undefined;
+    }
+  }
   if (standalone && sceneEnded) {
     resetAutomaticQuestions();
     conversationOptOut = false;
@@ -540,7 +557,8 @@ function transcriptCard(source, bytes, speaker) {
   $('transcript-empty')?.remove(); segmentCount++; $('segment-count').textContent = segmentCount;
   const item = document.createElement('article'); item.className = 'transcript-item';
   const heading = document.createElement('div'); heading.className = 'item-meta';
-  const label = speakerLabel(speaker);
+  if (standalone && speaker) item.dataset.speaker = speaker;
+  const label = standalone && speaker === 'candidate' ? '我（候选人） · ' : speakerLabel(speaker);
   heading.textContent = `${label}${audioSourceName(source)} · ${(bytes / 32000).toFixed(1)} 秒`;
   const text = document.createElement('p'); const status = document.createElement('span'); status.className = 'item-status';
   const meaning = document.createElement('p');
@@ -1314,6 +1332,8 @@ async function toggleHistorySession(session, questionId) {
     $('history-title').textContent = new Date(record.startedAt).toLocaleString('zh-CN') + summary;
     $('history-session-id').textContent = record.id;
     $('history-remove').disabled = business.interview?.interview_session_id === record.id;
+    $('history-dialogue').hidden = !standalone || !record.endedAt ||
+      !record.questions.some(q => q.presentation?.speaker);
     $('history-review').hidden = !standalone || !record.endedAt;
     $('history-review').textContent = record.review ? '查看复盘' : '智能复盘';
     session.questions.replaceChildren();
@@ -1386,15 +1406,16 @@ $('history-play').onclick = async () => {
   } catch (error) { toast(error.message); }
 };
 $('history-save-audio').onclick = () => window.workbench.saveInterviewAudio(historyRecord.id, historyQuestion.id).catch(error => toast(error.message));
-$('history-export').onclick = async () => {
-  const button = $('history-export');
+async function exportHistory(button, save) {
   button.disabled = true;
   try {
-    const file = await window.workbench.exportInterviewRecord(historyRecord.id);
+    const file = await save(historyRecord.id);
     if (file) toast('已导出到 ' + file);
   } catch (error) { toast(error.message); }
   finally { button.disabled = false; }
-};
+}
+$('history-export').onclick = () => exportHistory($('history-export'), window.workbench.exportInterviewRecord);
+$('history-dialogue').onclick = () => exportHistory($('history-dialogue'), window.workbench.exportDialogue);
 $('history-remove').onclick = async () => {
   try { if (await window.workbench.removeInterviewRecord(historyRecord.id)) await openInterviewHistory(); }
   catch (error) { toast(error.message); }

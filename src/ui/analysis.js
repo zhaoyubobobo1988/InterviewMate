@@ -19,7 +19,7 @@
     const enabled = codexEnabled;
     $('analysis-title').textContent = profile ? 'AI 整理资料' : '面试复盘';
     const note = profile ? '选择资料生成个人画像、项目摘要和技术栈。核对后可另存为 Markdown，原资料会保留。'
-      : '仅发送这场面试的双路文字转写，分析实际回答、遗漏知识点及改进建议。录音和 AI 参考答案留在本机。成功后复盘随本场记录保存和导出。';
+      : 'Codex 将按题核对你实际说了什么、漏了什么，并选一道题给出口述改写和模拟追问。仅发送本场双方转写，不附录音、AI 参考答案或知识库。复盘保存在本场记录和完整备份中。';
     $('analysis-note').textContent = note + (enabled ? '点击生成后，文字将经本机 Codex 发送到云端。长文本分批处理并汇总，会消耗多次模型额度。' : '');
     $('analysis-edit').hidden = true;
     $('analysis-remember').hidden = !record?.review || !enabled;

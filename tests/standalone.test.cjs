@@ -11,7 +11,7 @@ const { audioChunks, checkHotwords, hasModel, MODEL_FILES, recognize } = require
 const { cloudProfile, CloudAnswers } = require('../src/cloud-answers.cjs');
 const { LocalSession, isInterviewQuestion, interviewerSegment, followUpTarget } = require('../src/local-session.cjs');
 const { LocalMaterials, MATERIAL_EXTENSIONS, folderFiles } = require('../src/local-materials.cjs');
-const { LOCAL_PROFILE, InterviewRecords } = require('../src/interview-records.cjs');
+const { LOCAL_PROFILE, InterviewRecords, dialogueMarkdown } = require('../src/interview-records.cjs');
 const { AsrProcess } = require('../src/asr-process.cjs');
 const { analyze, analysisInput } = require('../src/interview-analysis.cjs');
 const { installModel, installSmartTurn } = require('../src/model-installer.cjs');
@@ -823,6 +823,25 @@ test('双路仅发送本题之前的真实对话，合并候选人分句，清�
   assert.equal(session.speakers.size, 0);
 });
 
+test('问答单独导出只按双方原始转写分轮，保留开场、断句、追问和缺失的回答', () => {
+  const speech = (speaker, transcript) => ({ presentation: { speaker }, transcript });
+  const record = { endedAt: 'end', review: '复盘建议', questions: [
+    speech('candidate', '您好。'),
+    { ...speech('interviewer', '请介绍'), text: '编辑后的问题', answer: '模型建议' },
+    speech('interviewer', '你负责的模块。'),
+    speech('candidate', '我负责评测。'), speech('candidate', '还分析了失败样例。'),
+    { transcript: '单路文件', answer: '其他回答' },
+    speech('interviewer', '具体怎么验证？'),
+  ] };
+  assert.equal(dialogueMarkdown(record), [
+    '# 面试问答', '## 我的开场发言', '您好。',
+    '## 第 1 轮', '**面试官**', '请介绍', '你负责的模块。', '**我的回答**', '我负责评测。', '还分析了失败样例。',
+    '## 第 2 轮', '**面试官**', '具体怎么验证？', '**我的回答**', '（未记录到回答）',
+  ].join('\n\n') + '\n');
+  assert.throws(() => dialogueMarkdown({ ...record, endedAt: undefined }), /结束/);
+  assert.throws(() => dialogueMarkdown({ endedAt: 'end', questions: [{ transcript: '无角色' }] }), /双路/);
+});
+
 test('双路导出保留双方身份和回答，候选人片段不显示空的 AI 答案', async t => {
   const root = await temporary(t);
   const records = new InterviewRecords(root);
@@ -836,6 +855,8 @@ test('双路导出保留双方身份和回答，候选人片段不显示空的 A
     id: randomUUID(), transcript: '我的方案', presentation: { speaker: 'candidate' },
   });
   await session.end();
+  assert.equal(dialogueMarkdown(await records.get(LOCAL_PROFILE, scene)),
+    '# 面试问答\n\n## 第 1 轮\n\n**面试官**\n\n请介绍方案\n\n**我的回答**\n\n我的方案\n');
   const file = await records.export(LOCAL_PROFILE, scene, path.join(root, 'dual.zip'));
   const zip = await JSZip.loadAsync(await fs.readFile(file));
   const text = await zip.file('面试记录.md').async('string');

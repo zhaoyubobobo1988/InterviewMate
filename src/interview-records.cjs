@@ -87,6 +87,33 @@ async function importLegacy(root, staged, account, db) {
   return eligible.length !== records.length ? '部分旧记录无法确认归属，已保留在原目录备份。' : '';
 }
 
+// Use the original two-channel ASR, never an edited question or a suggested answer.
+function dialogueMarkdown(record) {
+  if (!record.endedAt) throw new Error('请在面试结束后导出问答');
+  const rounds = [];
+  for (const { presentation, transcript } of record.questions) {
+    const speaker = presentation?.speaker;
+    if (speaker !== 'interviewer' && speaker !== 'candidate') continue;
+    const previous = rounds.at(-1);
+    if (!previous || (speaker === 'interviewer' && previous.candidate.length)) {
+      rounds.push({ interviewer: [], candidate: [] });
+    }
+    rounds.at(-1)[speaker].push(transcript?.trim() || '（未识别到文字）');
+  }
+  if (!rounds.length) throw new Error('本场没有可导出的双路发言');
+  const lines = ['# 面试问答'];
+  let number = 0;
+  for (const { interviewer, candidate } of rounds) {
+    if (!interviewer.length) {
+      lines.push('## 我的开场发言', ...candidate);
+      continue;
+    }
+    lines.push('## 第 ' + ++number + ' 轮', '**面试官**', ...interviewer, '**我的回答**',
+      ...(candidate.length ? candidate : ['（未记录到回答）']));
+  }
+  return lines.join('\n\n') + '\n';
+}
+
 class InterviewRecords {
   constructor(root) {
     this.root = path.resolve(root);
@@ -285,4 +312,4 @@ class InterviewRecords {
   }
 }
 
-module.exports = { InterviewRecords, LOCAL_PROFILE };
+module.exports = { InterviewRecords, LOCAL_PROFILE, dialogueMarkdown };

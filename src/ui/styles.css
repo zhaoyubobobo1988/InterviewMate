@@ -393,7 +393,7 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent); }
 }
 .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
 .panel-header { padding: 17px 19px; border-bottom: 1px solid #eee9df; display: flex; justify-content: space-between; align-items: center; gap: 10px; min-height: 58px; }
-.panel-header h2 span { font-size: 10px; color: #877c6c; background: #f0ece4; border-radius: 5px; padding: 2px 6px; margin-left: 5px; font-weight: 500; }
+#segment-count { font-size: 10px; color: #877c6c; background: #f0ece4; border-radius: 5px; padding: 2px 6px; margin-left: 5px; font-weight: 500; }
 #transcript-heading { white-space: nowrap; }
 #segmentation-mode { text-align: right; text-wrap: balance; }
 .answer-heading { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -414,6 +414,13 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent); }
 .text-button:disabled { color: #b7aa97; text-decoration: none; }
 .diagnostics { display: flex; justify-content: space-between; font-size: 9px; color: #a69c8c; gap: 18px; padding-top: 13px; }
 .transcript-item { padding: 13px 19px; border-bottom: 1px solid #eee9df; }
+/* New segments are prepended. Keep the latest turn at the bottom while reading in time order. */
+#segments:has([data-speaker]) { display: flex; flex-direction: column-reverse; }
+#segments:has([data-speaker])::after { content: ''; margin-bottom: auto; }
+#segments .transcript-item { flex-shrink: 0; }
+.transcript-item[data-speaker="interviewer"] .item-meta { color: #924527; font-weight: 600; }
+.transcript-item[data-speaker="candidate"] { background: #6f98700e; }
+.transcript-item[data-speaker="candidate"] .item-meta { color: #38624e; font-weight: 600; }
 .transcript-item:has(button[aria-current="true"]:not([hidden])) { background: #eee6da; box-shadow: inset 3px 0 var(--accent); }
 .item-meta { font-size: 10px; color: #a09380; }
 .transcript-item p { font-size: 13px; line-height: 1.75; margin: 6px 0; color: #5c5141; white-space: pre-wrap; overflow-wrap: anywhere; }
