@@ -10,17 +10,19 @@ let conversationId;
 let conversationOptOut = false;
 let autoAskRevision = 0;
 let automaticTurn;
+let interviewMode = 'dual-auto';
+let devReload = false;
 if (standalone) {
   document.title = 'InterviewMate · 本机版';
+  $('sidebar').classList.add('standalone');
   $('campus-access').hidden = true;
   for (const item of document.querySelectorAll('[data-view="entitlements"], .kb-home')) item.hidden = true;
   $('workspace-service-label').textContent = '本机识别 · Qwen3-ASR 0.6B';
-  $('dual-auto-source').hidden = false;
-  $('source').value = 'dual-auto';
+  $('source-field').hidden = true;
+  $('interview-mode').hidden = false;
   $('turn-detector').value = 'smart';
   $('contact-line').hidden = $('update-status').hidden = true;
   $('capture-help').textContent = '全自动双路持续转写系统声音和麦克风，勾选自动回答后只回答面试官的问题。暂停采音可切换到 G 手动模式。建议戴耳机避免串音。';
-  $('dual-source').textContent = '双路面试 · G 手动';
   $('long-audio').disabled = true;
   $('long-audio').setAttribute('aria-keyshortcuts', 'G');
   $('long-audio-key').hidden = false;
@@ -122,6 +124,7 @@ function showView(name) {
   const target = standalone && name === 'knowledge' ? 'local-knowledge' : name;
   for (const view of document.querySelectorAll('.view')) view.hidden = view.id !== target;
   for (const button of document.querySelectorAll('[data-view]')) button.classList.toggle('active', button.dataset.view === name);
+  if (devReload && !onLogin) window.sessionStorage.setItem('sidebar-view', name);
   return !onLogin;
 }
 function renderSkillPreview() {
@@ -235,10 +238,13 @@ function showWorkspaceStatus() {
     const canCapture = !balanceRefreshFailed && (interview ? !endPending : remaining > 0 && healthy);
     $('capture').disabled = businessBusy || Boolean(audioCheck) || (standalone ? !healthy : !username || !canCapture);
     if (standalone) $('long-audio').disabled = $('capture').disabled;
-    $('source').disabled = standalone ? businessBusy : !interview || Boolean(endPending);
-    if (!standalone && !interview) $('source').value = 'dual';
+    if (!standalone) {
+      $('source').disabled = !interview || Boolean(endPending);
+      if (!interview) $('source').value = 'dual';
+    }
   }
   if (standalone) {
+    $('interview-mode').disabled = businessBusy || captureBusy;
     $('turn-detector').disabled = businessBusy || captureBusy || Boolean(audioCheck);
     $('import-audio').disabled = !healthy || businessBusy || captureBusy || Boolean(audioCheck);
   }
@@ -698,11 +704,11 @@ function newSegment(pcm, source = captureSource, speaker, silenceMs) {
   transcriptionQueues.set(queue, work);
 }
 function dualInterview() {
-  const source = capture ? captureSource : $('source').value;
+  const source = capture ? captureSource : interviewMode;
   return standalone && (source === 'dual' || source === 'dual-auto');
 }
 function automaticDual() {
-  return standalone && (capture ? captureSource : $('source').value) === 'dual-auto';
+  return standalone && (capture ? captureSource : interviewMode) === 'dual-auto';
 }
 async function prepareTurnDetector() {
   if (!automaticDual() || $('turn-detector').value !== 'smart' || preparingTurn || turnReady) return;
@@ -745,7 +751,20 @@ function enableSmartTurn(inputs) {
     };
   });
 }
+function selectInterviewMode(mode) {
+  if (interviewMode === mode) return;
+  interviewMode = mode;
+  resetAutomaticQuestions();
+  updateAudioMode();
+  if (workspaceServices?.asr) void prepareTurnDetector();
+  renderConversation(conversationId);
+  if (dualInterview() && cloudEnabled && !conversationId && !conversationOptOut) return resetConversation(true);
+}
 function updateAudioMode() {
+  if (standalone) {
+    $('mode-auto').setAttribute('aria-pressed', String(interviewMode === 'dual-auto'));
+    $('mode-manual').setAttribute('aria-pressed', String(interviewMode === 'dual'));
+  }
   $('turn-mode').hidden = !automaticDual();
   $('long-audio').setAttribute('aria-pressed', String(longAudioMode));
   $('long-audio').hidden = automaticDual();
@@ -1191,6 +1210,7 @@ window.workbench.onAnswer(event => {
     if (event.question) card.title.textContent = event.question;
     card.status.textContent = event.type === 'queued' ? '已识别，等待服务端回答' : '正在请求回答模型';
     if (event.model) card.tag.textContent = `${event.model} · ${card.options.language ? card.label : event.styleName}`;
+    if (event.roleName) card.tag.textContent += ' · ' + event.roleName;
     if (event.retrieval) card.tag.textContent += event.retrieval === 'tool' ? ' · Codex 自主检索' : ' · 本机检索';
     else if (event.materialCount) card.tag.textContent += ' · 附 ' + event.materialCount + ' 份全文';
     if (event.historyCount) card.tag.textContent += ' · 前文 ' + event.historyCount + ' 题';
@@ -1437,16 +1457,18 @@ $('microphone-device').onchange = () => {
 async function toggleCapture() {
   if ($('capture').disabled) return;
   if (capture) return stopCapture();
-  if (business.interview) return startCapture($('source').value);
+  if (business.interview) return startCapture(standalone ? interviewMode : $('source').value);
   const started = await businessAction(async () => {
-    if (!await startCapture(standalone ? $('source').value : 'dual', true)) return business;
+    if (!await startCapture(standalone ? interviewMode : 'dual', true)) return business;
     return window.workbench.startInterview();
   });
   if (!started || !business.interview) { await stopCapture('interview-ended'); return; }
   for (const input of captureInputs) input.recording = true;
   showActiveCapture();
-  showView('workspace');
-  if (!standalone) setWorkspaceOverview(false);
+  if (!standalone) {
+    showView('workspace');
+    setWorkspaceOverview(false);
+  }
 }
 $('capture').onclick = toggleCapture;
 $('interview-end').onclick = () => businessAction(async () => {
@@ -1498,13 +1520,8 @@ if (standalone) {
     updateAudioMode();
     return prepareTurnDetector();
   };
-  $('source').onchange = () => {
-    resetAutomaticQuestions();
-    updateAudioMode();
-    if (workspaceServices?.asr) void prepareTurnDetector();
-    renderConversation(conversationId);
-    if (dualInterview() && cloudEnabled && !conversationId && !conversationOptOut) return resetConversation(true);
-  };
+  $('mode-auto').onclick = () => selectInterviewMode('dual-auto');
+  $('mode-manual').onclick = () => selectInterviewMode('dual');
   updateAudioMode();
   window.onkeydown = event => {
     if (event.code !== 'KeyG' && event.key !== 'g' && event.key !== 'G') return;
@@ -1556,12 +1573,13 @@ $('audio-file').onchange = async event => {
 };
 function openCloudSettings() {
   showView('settings');
-  $('cloud-provider').focus();
+  $('source-' + cloudSource).focus();
+  $('cloud-form').scrollIntoView({ block: 'nearest' });
   void refreshMicrophones();
 }
 
 function updateCloudAction() {
-  $('cloud-action').textContent = !cloudEnabled ? '仅本机转写 · 设置云端回答'
+  $('cloud-action').textContent = !cloudEnabled ? '设置云端回答'
     : activeService + ($('auto-ask').checked ? ' · 自动提问' : ' · 手动提问');
   $('cloud-action').classList.toggle('enabled', cloudEnabled);
 }
@@ -1590,82 +1608,178 @@ async function resetConversation(enabled) {
   }
 }
 
-const apiHint = '百炼地址以 /compatible-mode/v1 结尾。仅转写时无需填写。';
+const apiPresets = {
+  official: [
+    ['deepseek', 'DeepSeek 官方', 'https://api.deepseek.com'],
+    ['qwen', '通义千问 · 阿里云百炼', 'https://dashscope.aliyuncs.com/compatible-mode/v1'],
+    ['openai', 'OpenAI 官方', 'https://api.openai.com/v1'],
+    ['official', '其他官方 API · OpenAI 兼容', ''],
+  ],
+  third: [
+    ['custom', '自定义平台 · OpenAI 兼容', ''],
+    ['bailian', '阿里云百炼 · 其他厂商模型', 'https://dashscope.aliyuncs.com/compatible-mode/v1'],
+  ],
+};
+let cloudSource, cloudState, codexModels = [];
 
-function showCloudProvider() {
-  const codex = $('cloud-provider').value === 'codex';
-  $('api-fields').disabled = $('api-fields').hidden = $('cloud-remember-label').hidden = codex;
-  $('codex-selection').hidden = $('codex-refresh').hidden = $('codex-note').hidden = !codex;
-  $('codex-model').disabled = !codex;
-  $('cloud-save').disabled = codex && !$('codex-model').value;
-  $('cloud-key').value = '';
+function cloudMessage(text, error = false) {
+  $('cloud-message').classList.toggle('error', error);
+  $('cloud-message').textContent = text;
+}
+
+function showApiProfile(item, preset = item?.preset ?? apiPresets[cloudSource][0][0]) {
+  const [, , url] = apiPresets[cloudSource].find(entry => entry[0] === preset);
+  $('cloud-profiles').value = item?.id ?? '';
+  $('cloud-delete').disabled = !item;
+  $('cloud-preset').value = preset;
+  $('cloud-name').value = item?.name ?? '';
+  $('cloud-url').value = item?.baseUrl ?? url;
+  $('cloud-model').value = item?.model ?? '';
+  $('cloud-key').value = $('cloud-headers').value = $('cloud-extra').value = '';
+  $('cloud-key').placeholder = item?.hasKey ? '已设置，地址不变时留空沿用' : '输入对应平台的密钥';
+  $('cloud-headers').placeholder = item?.hasHeaders ? '已设置，留空沿用' : '{"X-Org":"demo"}';
+  $('cloud-extra').placeholder = item?.hasBody ? '已设置，留空沿用' : '{"temperature":0.2}';
+  $('cloud-remember').checked = Boolean(item?.remember);
+  $('cloud-advanced').open = false;
+  $('cloud-address-note').textContent = ['qwen', 'bailian'].includes(preset)
+    ? '可改为其他地域或业务空间的百炼兼容地址，以 /compatible-mode/v1 结尾。'
+    : ['openai', 'deepseek'].includes(preset)
+      ? '请使用官方平台的密钥。通过其他平台调用该模型，请选“第三方服务”。'
+      : '使用 OpenAI 兼容接口，自动补上 /chat/completions。本机服务可用 HTTP，无需密钥时可留空。';
+  $('cloud-save').textContent = item ? '保存并使用' : '添加并使用';
+  cloudMessage(item ? '可直接使用，或修改后保存。' : '不勾选加密记住时，配置仅在本次运行有效。');
+}
+
+function showCloudSource(source, selectedId = cloudState.activeId) {
+  cloudSource = source;
+  const codex = source === 'codex';
+  for (const name of ['codex', 'official', 'third']) {
+    $('source-' + name).setAttribute('aria-pressed', String(name === source));
+  }
+  $('codex-selection').hidden = $('codex-selection').disabled = $('codex-use-local').hidden = !codex;
+  $('api-fields').hidden = $('api-fields').disabled = codex;
+  $('cloud-save').hidden = codex && !$('codex-model').value;
+  $('cloud-key').value = $('cloud-headers').value = $('cloud-extra').value = '';
+  if (codex) {
+    $('codex-use-local').textContent = codexEnabled ? '重新读取本机配置' : '一键使用本机 Codex';
+    $('cloud-save').textContent = '使用所选模型';
+    cloudMessage(codexEnabled ? '本机配置有变化时可重新读取。' : '检测模型不会提交面试内容。');
+    return;
+  }
+  const presets = apiPresets[source];
+  $('preset-label').textContent = source === 'official' ? '模型厂商' : '服务平台';
+  $('cloud-preset').replaceChildren(...presets.map(([value, label]) => new Option(label, value)));
+  const items = (cloudState.profiles ?? []).filter(item => presets.some(([key]) => key === item.preset));
+  $('cloud-library').hidden = !items.length;
+  $('cloud-profiles').replaceChildren(...items.map(item =>
+    new Option((item.name ? item.name + ' · ' : '') + item.model + ' · ' + new URL(item.baseUrl).host, item.id)),
+    new Option('＋ 添加新配置', ''));
+  showApiProfile(items.find(item => item.id === selectedId) ?? items[0]);
+}
+
+function setCloudBusy(busy) {
+  for (const id of ['codex-connect', 'codex-use-local', 'source-codex', 'source-official', 'source-third', 'cloud-clear', 'cloud-save']) {
+    $(id).disabled = busy;
+  }
+  $('codex-selection').disabled = busy || cloudSource !== 'codex';
+  $('api-fields').disabled = busy || cloudSource === 'codex';
+}
+
+function showCodexEfforts(preferred) {
+  const model = codexModels.find(item => item.model === $('codex-model').value);
+  const efforts = model?.efforts ?? (preferred ? [preferred] : []);
+  const picker = $('codex-effort');
+  picker.replaceChildren(...efforts.map(effort => new Option(effort === 'low' ? 'low · 低延迟' : effort, effort)));
+  if (!efforts.length) picker.replaceChildren(new Option('模型默认', ''));
+  picker.value = efforts.includes(preferred) ? preferred : efforts.includes('low') ? 'low' : efforts[0] ?? '';
+  picker.disabled = !model || !efforts.length;
+  $('codex-fast').hidden = !codexEnabled || cloudState.model !== $('codex-model').value ||
+    !cloudState.effort || cloudState.effort === 'low' || model?.efforts.includes('low') === false;
+}
+
+function showCodexModels(models, preferred, effort) {
+  codexModels = models;
+  const picker = $('codex-model');
+  picker.replaceChildren(...models.map(({ model, isDefault }) => new Option(model + (isDefault ? '（默认）' : ''), model)));
+  picker.value = models.find(item => item.model === preferred)?.model
+    ?? models.find(item => item.isDefault)?.model ?? models[0].model;
+  showCodexEfforts(picker.value === preferred ? effort : undefined);
+  $('codex-options').hidden = $('cloud-save').hidden = false;
+  $('codex-refresh').textContent = '重新检测';
 }
 
 async function refreshCodexModels() {
-  const picker = $('codex-model');
-  const previous = picker.value;
-  picker.replaceChildren(new Option('正在检测…', ''));
-  $('codex-refresh').disabled = $('cloud-provider').disabled = $('cloud-save').disabled = $('cloud-clear').disabled = true;
-  $('cloud-message').textContent = '正在检查本机 Codex 的 ChatGPT 登录和可用模型…';
+  setCloudBusy(true);
+  cloudMessage('正在检查本机 Codex 的 ChatGPT 登录和可用模型…');
   try {
-    const models = await window.workbench.listCodexModels();
-    picker.replaceChildren(...models.map(({ model, isDefault }) => new Option(model + (isDefault ? '（默认）' : ''), model)));
-    picker.value = models.find(item => item.model === previous)?.model ?? models.find(item => item.isDefault)?.model ?? models[0].model;
-    $('cloud-message').textContent = '已通过 ChatGPT 登录。选择模型后保存即可使用。';
+    showCodexModels(await window.workbench.listCodexModels(), $('codex-model').value, $('codex-effort').value);
+    cloudMessage('检测到 ' + codexModels.length + ' 个可用模型，点击“使用所选模型”后生效。');
   } catch (error) {
-    picker.replaceChildren(new Option('暂无可用模型', ''));
-    $('cloud-message').textContent = error.message;
-  } finally {
-    $('codex-refresh').disabled = $('cloud-provider').disabled = $('cloud-clear').disabled = false;
-    $('cloud-save').disabled = !picker.value;
-  }
+    cloudMessage(error.message, true);
+  } finally { setCloudBusy(false); }
 }
 
 function renderCloud(status, warning) {
+  cloudState = status;
   resetAutomaticQuestions();
   cloudEnabled = status.enabled;
-  activeService = status.service;
   codexEnabled = status.provider === 'codex';
+  if (!codexEnabled) $('codex-fast').hidden = true;
+  activeService = [status.service, status.model].filter(Boolean).join(' · ');
+  $('codex-connect').hidden = cloudEnabled || Boolean(warning);
   renderConversation();
   window.MaterialsUI.setCloud(cloudEnabled, status.provider);
-  $('cloud-status').textContent = cloudEnabled ? status.service + ' · ' + status.model : '仅本机转写';
-  const codex = status.provider === 'codex';
-  $('cloud-provider').value = codex ? 'codex' : 'api';
-  $('cloud-url').value = '';
-  if (codex) {
-    if (!$('codex-model').options.length) $('codex-model').add(new Option(status.model, status.model));
-    $('codex-model').value = status.model;
-  } else {
-    $('cloud-model').value = status.model;
-    $('codex-model').replaceChildren();
-  }
-  showCloudProvider();
-  $('cloud-remember').checked = status.remembered;
+  $('cloud-status').textContent = cloudEnabled
+    ? [activeService, status.effort].filter(Boolean).join(' · ') : '仅本机转写';
   $('cloud-clear').hidden = !cloudEnabled && !warning;
-  $('cloud-clear').textContent = codex ? '关闭并清除配置' : '关闭并清除密钥';
-  $('cloud-save').textContent = cloudEnabled ? '更换配置' : '启用云端回答';
-  $('cloud-message').textContent = warning || (codex ? '已保存模型选择，提问时使用本机 Codex。可刷新查看当前账号的模型。' : cloudEnabled
-    ? (status.remembered ? '密钥已在本机加密保存。' : '配置仅本次运行有效。') + '下次提问时使用该配置。'
-    : apiHint);
+  $('cloud-clear').textContent = warning ? '清除不可用配置' : '停用回答';
+  if (codexEnabled && status.codexModels) {
+    showCodexModels(status.codexModels, status.model, status.effort);
+  } else if (codexEnabled) {
+    const picker = $('codex-model');
+    picker.replaceChildren(new Option(status.model, status.model));
+    picker.value = status.model;
+    showCodexEfforts(status.effort);
+    $('codex-options').hidden = false;
+  }
+  const active = status.profiles?.find(item => item.id === status.activeId);
+  const third = apiPresets.third.some(([key]) => key === active?.preset);
+  showCloudSource(!cloudEnabled || codexEnabled ? 'codex' : third ? 'third' : 'official');
+  if (warning) cloudMessage(warning, true);
   $('auto-ask').disabled = !cloudEnabled;
   $('auto-ask').checked = false;
   const hint = $('answer-empty')?.querySelector('p');
-  if (hint) hint.textContent = cloudEnabled ? '点击「用这句提问」，或勾选自动提问。' : '语音在本机识别。在设置中启用云端回答后，即可用转写的文字提问。';
+  if (hint) hint.textContent = cloudEnabled ? '点击「用这句提问」，或勾选自动提问。' : '当前仅在本机转写。可一键使用本机 Codex，或在设置中添加官方 API 和第三方服务。';
   updateCloudAction();
 }
 
 async function configureCloud(value) {
-  $('cloud-save').disabled = $('cloud-clear').disabled = $('cloud-provider').disabled = $('codex-refresh').disabled = true;
-  $('cloud-key').value = '';
+  const local = value?.useLocalConfig;
+  const source = cloudSource;
+  const removeInactive = value?.removeId && value.removeId !== cloudState.activeId;
+  setCloudBusy(true);
+  if (local) {
+    $('codex-connect').textContent = '正在读取 Codex…';
+    cloudMessage('正在读取本机 Codex 的登录状态、模型和推理强度…');
+  }
   try {
     const status = await window.workbench.configureCloud(value);
-    $('stop-answer').onclick();
-    renderCloud(status);
-    toast(status.enabled ? status.service + ' 已配置，可返回工作台提问' : '已清除回答配置，当前仅本机转写');
+    if (removeInactive) cloudState = status;
+    else {
+      $('stop-answer').onclick();
+      renderCloud(status);
+    }
+    if (value?.removeId) {
+      showCloudSource(source);
+      toast('已删除选中的配置');
+    } else if (local) toast('已连接 ' + $('cloud-status').textContent + '。提问时使用 ChatGPT 账号额度，自动回答尚未开启。');
+    else toast(status.enabled ? '已启用 ' + activeService + '，自动回答尚未开启' : '已停用回答，当前仅本机转写');
   } catch (error) {
-    $('cloud-message').textContent = error.message;
+    cloudMessage(error.message, true);
+    if (local) toast(error.message);
   } finally {
-    $('cloud-save').disabled = $('cloud-clear').disabled = $('cloud-provider').disabled = $('codex-refresh').disabled = false;
+    $('codex-connect').textContent = '一键使用本机 Codex';
+    setCloudBusy(false);
   }
 }
 
@@ -1676,21 +1790,36 @@ if (standalone) {
   };
   $('conversation-clear').onclick = () => resetConversation(true);
   $('cloud-action').onclick = openCloudSettings;
-  $('cloud-provider').onchange = () => {
-    showCloudProvider();
-    if ($('cloud-provider').value === 'codex') return refreshCodexModels();
-    $('cloud-message').textContent = apiHint;
-  };
+  $('codex-connect').onclick = $('codex-use-local').onclick = () => configureCloud({ provider: 'codex', useLocalConfig: true });
+  for (const source of ['codex', 'official', 'third']) {
+    $('source-' + source).onclick = () => { if (cloudSource !== source) showCloudSource(source); };
+  }
   $('codex-refresh').onclick = refreshCodexModels;
+  $('codex-fast').onclick = () => configureCloud({ provider: 'codex', model: cloudState.model, effort: 'low' });
+  $('codex-model').onchange = () => showCodexEfforts();
   $('cloud-clear').onclick = () => configureCloud(null);
+  $('cloud-add').onclick = () => showApiProfile();
+  $('cloud-profiles').onchange = () => showApiProfile(cloudState.profiles.find(item => item.id === $('cloud-profiles').value));
+  $('cloud-delete').onclick = () => {
+    if (window.confirm('删除所选配置及其密钥？如果正在使用该配置，将同时停用回答。')) {
+      return configureCloud({ removeId: $('cloud-profiles').value });
+    }
+  };
+  $('cloud-preset').onchange = () => showApiProfile(undefined, $('cloud-preset').value);
+  $('cloud-url').onchange = () => {
+    $('cloud-key').value = $('cloud-headers').value = $('cloud-extra').value = '';
+    $('cloud-key').placeholder = '地址变更后请重新输入密钥';
+  };
   $('cloud-form').onsubmit = event => {
     event.preventDefault();
-    if ($('cloud-provider').value === 'codex') {
-      return configureCloud({ provider: 'codex', model: $('codex-model').value });
+    if (cloudSource === 'codex') {
+      return configureCloud({ provider: 'codex', model: $('codex-model').value, effort: $('codex-effort').value });
     }
     return configureCloud({
-      baseUrl: $('cloud-url').value.trim(), apiKey: $('cloud-key').value.trim(),
-      model: $('cloud-model').value.trim(), remember: $('cloud-remember').checked,
+      id: $('cloud-profiles').value, preset: $('cloud-preset').value, name: $('cloud-name').value.trim(),
+      baseUrl: $('cloud-url').value.trim(), apiKey: $('cloud-key').value.trim(), model: $('cloud-model').value.trim(),
+      headers: $('cloud-headers').value.trim() || undefined, extraBody: $('cloud-extra').value.trim() || undefined,
+      remember: $('cloud-remember').checked,
     });
   };
 }
@@ -1754,11 +1883,21 @@ async function enterCampusWorkspace() {
       await window.MaterialsUI.init();
       if (result.cloudWarning) toast(result.cloudWarning);
     } else window.KnowledgeUI.init();
-    $('version').textContent = `v${result.version}`;
+    devReload = result.devReload;
+    $('version').textContent = (devReload ? '热重载 · ' : '') + `v${result.version}`;
     $('support-contact').textContent = result.supportContact || '请向校内试用组织者获取';
     if (result.update) showUpdateStatus(result.update);
     privacyToggle.checked = result.windowPrivacy;
     privacyToggle.disabled = false;
+    if (devReload) {
+      const previous = window.sessionStorage.getItem('sidebar-view');
+      const tab = Array.from(document.querySelectorAll('#sidebar nav [data-view]:not([hidden])'))
+        .find(button => button.dataset.view === previous);
+      if (tab && previous !== 'workspace') {
+        tab.click();
+        return refreshWorkspaceServices();
+      }
+    }
     return openWorkspace(false);
   } catch (error) {
     showView('campus-access');

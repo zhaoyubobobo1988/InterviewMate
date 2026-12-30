@@ -9,7 +9,7 @@
   "main": "src/main.cjs",
   "scripts": {
     "start": "electron .",
-    "start:local": "electron . --standalone",
+    "start:local": "electron . --standalone --dev-reload",
     "model:install": "node scripts/install-local-asr.cjs",
     "dist:local": "electron-builder --win dir --x64 --publish never --config scripts/local-build.cjs",
     "dist:local:lite": "electron-builder --win dir --x64 --publish never --config scripts/local-lite-build.cjs",

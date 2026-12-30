@@ -106,6 +106,24 @@ function excerptForQuestion(text, query) {
   return best.snippet;
 }
 
+// Follow references back through short follow-ups, stopping at the latest named topic.
+function needsTopic(text) {
+  const q = text.trim();
+  if (/^(?:回到|换个|换一|另外|再聊|再谈|说回|重新说)/u.test(q)) return false;
+  return /^(?:那[，,\s]*)?(?:如果它|假如它|它|这个|这种|上述|刚才那个|再?往[深细]|继续|展开|然后呢|再?具体|详细一点|再举个例子)/u.test(q) ||
+    (/^那/u.test(q) && tokens(lookupTerms(q)).length < 6);
+}
+
+function recentTopic(dialogue) {
+  const recent = dialogue.slice(-6).filter(entry => !entry.recalled && !/^(?:嗯|好的?|明白了?|了解了?)[，,。！\s]*$/u.test(entry.text));
+  const anchor = recent.findLast(entry => entry.speaker === 'interviewer' && !needsTopic(entry.text));
+  const reply = recent.findLast(entry => entry.speaker === 'candidate');
+  // A new interviewer question without a reply supersedes the previous answer.
+  const parts = anchor ? [anchor] : [];
+  if (reply && recent.indexOf(reply) > recent.indexOf(anchor)) parts.push(reply);
+  return parts.map(entry => entry.text.slice(-120)).join('\n');
+}
+
 function indexMaterials(documents) {
   const find = buildSearch(documentBlocks(documents));
   return (question, previous = '', original = question) => {
@@ -113,8 +131,7 @@ function indexMaterials(documents) {
     if (/自我介绍|介绍一下你自己|介绍下自己/u.test(question)) terms += ' 个人画像 个人简介 自我介绍';
     const projectIntro = /(?:介绍|说说|聊聊|讲讲|谈谈|描述).{0,12}项目|项目(?:经历|介绍)/u.test(original);
     if (projectIntro) terms += ' 项目摘要 项目经历 本人职责 我负责';
-    const followUp = /^(?:那|它|这个|这种|上述|刚才那个|这个方案)/u.test(question.trim()) && tokens(terms).length < 6;
-    const query = followUp && previous ? terms + ' ' + lookupTerms(previous.slice(-240)) : terms;
+    const query = previous && needsTopic(question) ? terms + ' ' + lookupTerms(previous.slice(-240)) : terms;
     const keys = new Set(tokens(query));
     if (!keys.size) return [];
     const metrics = original.match(/\bP\d{2,3}\b/gi);
@@ -130,4 +147,4 @@ function indexMaterials(documents) {
   };
 }
 
-module.exports = { buildSearch, indexMaterials, excerptForQuestion, lookupTerms };
+module.exports = { buildSearch, indexMaterials, excerptForQuestion, lookupTerms, needsTopic, recentTopic };

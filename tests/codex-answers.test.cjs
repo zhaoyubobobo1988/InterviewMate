@@ -28,10 +28,11 @@ async function setup(t) {
     const { id, method, params } = request;
     if (!method || !id) return;
     let result = {};
+    if (method === 'config/read') result.config = child.config ?? {};
     if (method === 'account/read') result.account = child.account;
     if (method === 'model/list') result.data = [
       { model: selected.model, isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: 'low' }] },
-      { model: 'second', isDefault: false, supportedReasoningEfforts: [] },
+      { model: 'second', isDefault: false, supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'max' }] },
     ];
     if (method === 'thread/start') {
       result = { thread: { id: String(++sequence) }, model: params.model, modelProvider: 'openai' };
@@ -57,7 +58,7 @@ test('Codex 仅接受 ChatGPT 登录及可用模型，配置只保存服务和�
   await assert.rejects(codex.listModels(), /ChatGPT/);
   child.account = { type: 'chatgpt', email: 'private' };
   assert.deepEqual(await codex.listModels(), [
-    { model: 'test-model', isDefault: true }, { model: 'second', isDefault: false },
+    { model: 'test-model', isDefault: true, efforts: ['low'] }, { model: 'second', isDefault: false, efforts: ['low', 'max'] },
   ]);
   await assert.rejects(cloud.configure({ provider: 'codex', model: '--unavailable' }), /可用模型/);
   assert.equal(cloud.status().enabled, false);
@@ -71,6 +72,54 @@ test('Codex 仅接受 ChatGPT 登录及可用模型，配置只保存服务和�
   await restored.configure(null);
   assert.equal(restored.status().enabled, false);
   await assert.rejects(fs.readFile(file), { code: 'ENOENT' });
+});
+
+test('一键使用本机 Codex 采用账号可用的本机模型与推理强度，只保存所需字段，连接时不提问', async t => {
+  const { cloud, codex, child, file, requests, notify } = await setup(t);
+  child.config = { model: 'second', model_provider: 'openai', model_reasoning_effort: 'max', extra: 'private' };
+  const status = await cloud.configure({ provider: 'codex', useLocalConfig: true });
+  assert.deepEqual(status, { enabled: true, provider: 'codex', service: '本机 Codex', model: 'second', effort: 'max', remembered: false });
+  assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')), { provider: 'codex', model: 'second', effort: 'max' });
+  assert.deepEqual(requests.find(r => r.method === 'config/read').params, { includeLayers: false });
+  assert.equal(requests.some(r => r.method === 'thread/start' || r.method === 'turn/start'), false);
+
+  const restored = new CloudAnswers(file, {}, undefined, codex);
+  await restored.restore();
+  assert.deepEqual(restored.status(), status);
+  const next = once(child, 'turn');
+  const reply = restored.answer(context, '测试', () => {}, new AbortController().signal);
+  const [turn] = await next;
+  assert.equal(requests.find(r => r.method === 'thread/start').params.model, 'second');
+  assert.equal(turn.effort, 'max');
+  notify('item/agentMessage/delta', turn.threadId, { delta: '已收到' });
+  notify('turn/completed', turn.threadId, { turn: { status: 'completed' } });
+  await reply;
+});
+
+test('未指定模型时读取默认模型，登录或配置不匹配时保留原选择，不静默切换', async t => {
+  const { cloud, child, file } = await setup(t);
+  const read = () => cloud.configure({ provider: 'codex', useLocalConfig: true });
+  const initial = await read();
+  assert.equal(initial.model, selected.model);
+  child.config = { model: 'not-available' };
+  await assert.rejects(read(), /可用模型/);
+  child.config = { model: 'second', model_reasoning_effort: 'unknown' };
+  await assert.rejects(read(), /推理强度/);
+  child.config = { model_provider: 'custom' };
+  await assert.rejects(read(), /其他服务商/);
+  child.config = { model: 'second' };
+  child.account = null;
+  await assert.rejects(read(), /ChatGPT/);
+  assert.deepEqual(cloud.status(), initial);
+  assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')), selected);
+});
+
+test('Codex 手选推理强度只接受当前模型支持的值', async t => {
+  const { cloud, file } = await setup(t);
+  const manual = { provider: 'codex', model: 'second', effort: 'max' };
+  await cloud.configure(manual);
+  await assert.rejects(cloud.configure({ ...selected, effort: 'max' }), /推理强度/);
+  assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')), manual);
 });
 
 test('Codex 每题隔离，双路前文与 Markdown 随题发送，只透传回答正文', async t => {
@@ -206,6 +255,45 @@ test('本机智能检索先给出来源，只发送命中片段，不能把 P95 
   assert.equal(opening.spoken.recalled, true);
   const latest = await ask('你刚才说的项目代号是什么？', twoProjects);
   assert.equal(latest.spoken.excerpt, '项目代号是荷花。');
+});
+
+test('本机检索按岗位限定，连续追问沿用对话主题，零命中也带核对过的画像和提醒', async t => {
+  const { cloud, child, notify, requests, file } = await setup(t);
+  await cloud.configure(selected);
+  const library = new LocalMaterials(file + '.docs');
+  await library.add([
+    { name: 'a.md', text: '星港订单依赖 RabbitMQ 消息服务，故障时记录本地事务。' },
+    { name: 'b.md', text: '星港订单的其他岗位机密。' },
+    { name: 'c.md', text: '蓝鲸项目数据校验。' },
+  ]);
+  const role = { name: '后端', names: ['a.md', 'c.md'], profile: '负责后端', notes: '先给结论' };
+  await library.changeRole({ action: 'save', role });
+  const enabled = library.questionContext(library.enable(true, 'smart').activeId);
+  const ask = async question => {
+    const dialogue = [
+      { speaker: 'interviewer', text: '星港订单是用什么消息服务？' },
+      { speaker: 'candidate', text: 'RabbitMQ。' },
+      { speaker: 'interviewer', text: '继续。' },
+      { speaker: 'candidate', text: '负责异步处理。' },
+    ];
+    const next = once(child, 'turn'), events = [];
+    const reply = cloud.answer({ ...context, ...enabled, dialogue }, question, event => events.push(event), AbortSignal.timeout(2000));
+    const [{ threadId, input }] = await next;
+    notify('item/agentMessage/delta', threadId, { delta: '测试回答' });
+    notify('turn/completed', threadId, { turn: { status: 'completed' } });
+    await reply;
+    assert.equal(events[0].roleName, '后端');
+    assert.match(input[0].text, /负责后端[\s\S]*先给结论/);
+    assert.doesNotMatch(input[0].text, /其他岗位机密|a\.md/);
+    assert.ok(input[0].text.endsWith(question));
+    return events[1].hits.map(hit => hit.name);
+  };
+  assert.deepEqual(await ask('那如果它突然挂了怎么办？'), ['a.md']);
+  assert.deepEqual(await ask('回到蓝鲸项目，讲讲数据校验。'), ['c.md']);
+  assert.deepEqual(await ask('堆排序的时间复杂度？'), []);
+  const threads = requests.filter(item => item.method === 'thread/start');
+  assert.equal(threads.length, 3);
+  assert.ok(threads.every(item => !item.params.dynamicTools.length && !item.params.baseInstructions.includes(role.profile)));
 });
 
 test('自主检索等待期间切换资料，旧工具调用不返回任何新旧正文', async t => {

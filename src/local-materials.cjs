@@ -22,33 +22,72 @@ function validateDocuments(documents) {
   }
 }
 
+function validateRole(role, documents) {
+  if (!role || typeof role.name !== 'string' || !role.name.trim() || role.name !== role.name.trim() ||
+      role.name.length > 40 || /[\0\r\n]/.test(role.name)) throw new Error('请填写 1–40 字符的岗位名称');
+  if (!Array.isArray(role.names) || new Set(role.names).size !== role.names.length ||
+      role.names.some(name => !documents.some(doc => doc.name === name))) throw new Error('岗位资料已变更，请重新选择');
+  if (typeof role.profile !== 'string' || role.profile.length > 800 ||
+      typeof role.notes !== 'string' || role.notes.length > 400) throw new Error('个人画像最多 800 字符，复盘提醒最多 400 字符');
+}
+
 class LocalMaterials {
   constructor(file, onSelectionChange, cMaps) {
     this.file = file;
     this.cMaps = cMaps;
     this.onSelectionChange = onSelectionChange;
     this.documents = [];
+    this.roles = [];
+    this.selectedRole = '';
   }
 
   async load() {
     let contents;
     try { contents = await fs.readFile(this.file, 'utf8'); }
     catch (error) { if (error.code === 'ENOENT') return; throw error; }
-    const documents = JSON.parse(contents);
+    const saved = JSON.parse(contents);
+    const { documents, roles, selectedRole } = Array.isArray(saved) ? { documents: saved, roles: [], selectedRole: '' } : saved;
     validateDocuments(documents);
+    if (!Array.isArray(roles)) throw new Error('岗位列表格式不正确');
+    for (const role of roles) validateRole(role, documents);
+    if (new Set(roles.map(role => role.name)).size !== roles.length ||
+        (selectedRole !== '' && !roles.some(role => role.name === selectedRole))) throw new Error('岗位选择无效');
     this.documents = documents;
-    this.lookup = indexMaterials(documents);
+    this.roles = roles;
+    this.selectedRole = selectedRole;
   }
 
   state() {
-    return { documents: this.documents, activeId: this.activeId };
+    return { documents: this.documents, roles: this.roles, selectedRole: this.selectedRole, activeId: this.activeId };
   }
 
-  enable(enabled, mode = 'full') {
+  async changeRole({ action, name, role }) {
+    if (action === 'save') {
+      validateRole(role, this.documents);
+      if (!role.names.length && !role.profile.trim() && !role.notes.trim()) throw new Error('请勾选资料、填写画像或添加提醒');
+      if (this.roles.some(item => item.name === role.name && item.name !== name)) throw new Error('已有同名岗位，请换一个名称');
+      if (name && !this.roles.some(item => item.name === name)) throw new Error('未找到原岗位');
+      const next = name ? this.roles.map(item => item.name === name ? role : item) : [...this.roles, role];
+      return this.save(this.documents, next, role.name);
+    }
+    if (action === 'select' && name === '') return this.save(this.documents, this.roles, '');
+    if (!this.roles.some(item => item.name === name)) throw new Error('未找到该岗位');
+    if (action === 'select') return this.save(this.documents, this.roles, name);
+    if (action === 'remove') return this.save(this.documents, this.roles.filter(item => item.name !== name),
+      this.selectedRole === name ? '' : this.selectedRole);
+    throw new Error('无效的岗位操作');
+  }
+
+  enable(enabled, mode = 'full', codex = true) {
     if (typeof enabled !== 'boolean') throw new Error('资料开关无效');
     if (!['smart', 'full', 'tool'].includes(mode)) throw new Error('资料使用方式无效');
-    if (enabled && !this.documents.length) throw new Error('请先添加个人资料');
+    const role = enabled && codex ? this.roles.find(item => item.name === this.selectedRole) : undefined;
+    const selected = role ? this.documents.filter(doc => role.names.includes(doc.name)) : this.documents;
+    if (enabled && !selected.length && !role?.profile && !role?.notes) throw new Error('请先添加个人资料或填写岗位画像');
     if (enabled || this.activeId) this.onSelectionChange?.();
+    this.role = role;
+    this.selected = enabled ? selected : undefined;
+    this.lookup = enabled && mode !== 'full' && selected.length ? indexMaterials(selected) : undefined;
     this.activeId = enabled ? randomUUID() : undefined;
     this.mode = enabled ? mode : undefined;
     return this.state();
@@ -62,14 +101,17 @@ class LocalMaterials {
   forQuestion(id) {
     if (id === undefined) return;
     this.checkSelection(id);
-    return this.documents.map(item => item.text);
+    return this.selected.map(item => item.text);
   }
 
   questionContext(id) {
     if (id === undefined) return {};
-    if (this.mode === 'full') return { materials: this.forQuestion(id) };
     this.checkSelection(id);
+    const role = this.role;
+    const fixed = role ? { roleContext: { name: role.name, profile: role.profile, notes: role.notes } } : {};
+    if (!this.lookup) return { ...fixed, materials: this.selected.map(item => item.text) };
     return {
+      ...fixed,
       retrieval: this.mode,
       lookup: (query, previous, original) => {
         this.checkSelection(id);
@@ -78,12 +120,12 @@ class LocalMaterials {
     };
   }
 
-  async save(documents) {
+  async save(documents, roles = this.roles, selectedRole = this.selectedRole) {
     validateDocuments(documents);
-    const lookup = indexMaterials(documents);
-    await saveConfig(this.file, documents);
+    await saveConfig(this.file, roles.length ? { documents, roles, selectedRole } : documents);
     this.documents = documents;
-    this.lookup = lookup;
+    this.roles = roles;
+    this.selectedRole = selectedRole;
     return this.enable(false);
   }
 
@@ -111,7 +153,8 @@ class LocalMaterials {
 
   remove(name) {
     if (!this.documents.some(item => item.name === name)) throw new Error('未找到该资料');
-    return this.save(this.documents.filter(item => item.name !== name));
+    const roles = this.roles.map(role => ({ ...role, names: role.names.filter(n => n !== name) }));
+    return this.save(this.documents.filter(item => item.name !== name), roles);
   }
 }
 

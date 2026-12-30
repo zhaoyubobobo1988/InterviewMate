@@ -26,6 +26,7 @@ const { CampusLibrary } = require('./knowledge-batches.cjs');
 const { parseUpdateChannel, checkUpdate, downloadUpdate } = require('./updates.cjs');
 
 const standalone = require('../package.json').standalone === true || (!app.isPackaged && process.argv.includes('--standalone'));
+const devReload = standalone && !app.isPackaged && process.argv.includes('--dev-reload');
 app.setName(standalone ? 'InterviewMate Local' : 'InterviewMate');
 const root = path.resolve(__dirname, '..');
 const workspaceData = app.isPackaged ? app.getPath('userData') : path.join(root, 'local-data');
@@ -35,7 +36,7 @@ const configFile = path.join(dataDirectory, 'config.local.json');
 const SERVICE_REQUIRED = '请检查校内服务地址和转写模型配置';
 const assets = new Set([
   'index.html', 'styles.css', 'artwork.css', 'renderer.js', 'audio.js', 'pcm-worklet.js', 'knowledge.js', 'materials.js', 'analysis.js',
-  'mucha-login-background.jpg', 'mucha-season-wordmarks.png',
+  'mucha-login-background.jpg', 'mucha-season-wordmarks.png', 'interviewmate-local-mark.svg',
   'fonts/Aubrey-Regular.ttf',
   'art/mucha-20950262.webp',
   'art/mucha-8314370.webp',
@@ -463,8 +464,8 @@ async function startStandalone() {
   catch { cloudWarning = '回答配置读取失败，请在设置中重新配置云端回答'; }
   handle('cloud:codex-models', () => cloud.codex.listModels());
   handle('cloud:warm', async () => {
-    const { provider, model } = cloud.status();
-    if (provider === 'codex') await cloud.codex.select(model);
+    const { provider, model, effort } = cloud.status();
+    if (provider === 'codex') await cloud.codex.select(model, effort);
   });
   handle('audio:prime', pcm => {
     validatePcm(pcm);
@@ -494,6 +495,10 @@ async function startStandalone() {
       return materials.importFiles(selected.filePaths);
     });
     handle('materials:save', item => materials.add([item]));
+    handle('materials:role', input => {
+      if (cloud.status().provider !== 'codex') throw new Error('请先在设置中选择本机 Codex');
+      return materials.changeRole(input);
+    });
     handle('materials:remove', async name => {
       const { response } = await dialog.showMessageBox(window, {
         type: 'question', message: '从知识库移除这份资料？', detail: name + '\n原文件会保留。',
@@ -505,13 +510,13 @@ async function startStandalone() {
       const status = cloud.status();
       if (enabled && !status.enabled) throw new Error('请先在设置中启用云端回答');
       if (enabled && mode !== 'full' && status.provider !== 'codex') throw new Error('当前模型仅支持全文模式');
-      return materials.enable(enabled, mode);
+      return materials.enable(enabled, mode, status.provider === 'codex');
     });
   }
   handle('analysis:stop', () => analysis?.abort());
   handle('analysis:start', async input => {
     if (analysis) throw new Error('已有整理任务正在进行');
-    const { provider, model } = cloud.status();
+    const { provider, model, effort } = cloud.status();
     if (provider !== 'codex') throw new Error('请先在设置中选择本机 Codex');
     if (input.kind === 'review' && !isRequestId(input.id)) throw new Error('无效的场次编号');
     analysis = new AbortController();
@@ -520,19 +525,21 @@ async function startStandalone() {
       const lines = analysisInput(input, materials?.documents ?? [], record);
       const result = await analyze(cloud.codex, model, input.kind, lines, data => {
         window?.webContents.send('analysis:progress', data);
-      }, analysis.signal);
+      }, analysis.signal, effort);
       if (record) await records.saveReview(record.id, result);
       return result;
     } finally { analysis = undefined; }
   });
   handle('cloud:configure', async input => {
+    const previous = cloud.profile;
+    await cloud.configure(input);
+    if (input?.removeId && previous === cloud.profile) return cloud.settings();
     analysis?.abort();
-    const status = await cloud.configure(input);
     business.resetConversation(false);
     materials?.enable(false);
     for (const controller of answerControllers.values()) controller.abort();
     cloudWarning = undefined;
-    return status;
+    return cloud.settings();
   });
   handle('service:status', async () => {
     if (!localAsr) return { asr: false, needsModel: true };
@@ -570,7 +577,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   });
   handle('config:get', () => ({
     config: publicConfig(config), answerSkills: standalone ? LOCAL_ANSWER_SKILLS : ANSWER_SKILLS, interviewLanguages: INTERVIEW_LANGUAGES,
-    ...(standalone && { cloud: cloud.status(), cloudWarning }),
+    ...(standalone && { cloud: cloud.settings(), cloudWarning, devReload }),
     version: app.getVersion(), business: business.state(),
     windowPrivacy: window.isContentProtected(), supportContact: campus?.supportContact || '', update: updateStatus(),
   }));
@@ -686,7 +693,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     const scope = standalone && input.materialsId === materials?.activeId ? input.conversationId : undefined;
     if (speaker === 'interviewer') {
       presentation.speaker = speaker;
-      context.dialogue = business.dialogueBefore(scope, id);
+      context.dialogue = business.dialogueBefore(scope, id, cloud.status().provider === 'codex' ? question : undefined);
       if (!presentation.chinese && ['interview', 'concise'].includes(config.practice.answerSkill)) {
         context.followUp = followUpTarget(question, context.dialogue);
       }
@@ -757,7 +764,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     title: standalone ? 'InterviewMate · 本机版' : demoMode ? 'InterviewMate · 本机 HTTPS 演示' : 'InterviewMate · 面试助理',
     backgroundColor: '#faf9f5', show: false,
     ...(platform() === 'win32' && {
-      icon: path.join(__dirname, 'assets', 'interviewmate.ico'),
+      icon: path.join(__dirname, 'assets', standalone ? 'interviewmate-local.ico' : 'interviewmate.ico'),
       titleBarStyle: 'hidden',
       titleBarOverlay: { color: '#00000000', symbolColor: '#4e4235', height: 28 },
     }),
@@ -809,6 +816,10 @@ if (primaryInstance) app.whenReady().then(async () => {
     window = undefined;
   });
   await window.loadURL('workbench://app/index.html' + (standalone ? '?standalone' : demoMode ? '?local-https-demo' : ''));
+  if (devReload) {
+    require('../scripts/local-reload.cjs')(window, () =>
+      business.interview || modelController || analysis || asrControllers.size || answerControllers.size);
+  }
   void refreshUpdate(campus);
   console.log(demoMode ? '本机 HTTPS 演示已就绪。' : '面试助理已启动。');
 }).catch(error => { console.error(error.message); dialog.showErrorBox('面试助理启动失败', error.message); app.quit(); });

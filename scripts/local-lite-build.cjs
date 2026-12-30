@@ -4,6 +4,7 @@ module.exports = {
   ...build,
   appId: 'com.interviewmate.standalone',
   productName: 'InterviewMate Local',
+  win: { ...build.win, icon: 'src/assets/interviewmate-local.ico' },
   extraMetadata: { standalone: true, productName: 'InterviewMate Local' },
   electronDist: 'node_modules/electron/dist',
   directories: { output: 'dist/local-lite' },

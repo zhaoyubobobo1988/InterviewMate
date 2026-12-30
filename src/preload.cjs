@@ -1,4 +1,12 @@
 const { contextBridge, ipcRenderer } = require('electron');
+ipcRenderer.on('dev:reload-styles', () => {
+  for (const sheet of document.querySelectorAll('link[rel="stylesheet"]')) {
+    const url = new URL(sheet.href);
+    url.searchParams.set('revision', Date.now());
+    sheet.href = url.href;
+  }
+});
+
 async function invokeLocal(channel, ...args) {
   try {
     return await ipcRenderer.invoke(channel, ...args);
@@ -8,8 +16,8 @@ async function invokeLocal(channel, ...args) {
 }
 contextBridge.exposeInMainWorld('workbench', {
   getConfig: () => ipcRenderer.invoke('config:get'),
-  configureCloud: value => ipcRenderer.invoke('cloud:configure', value),
-  listCodexModels: () => ipcRenderer.invoke('cloud:codex-models'),
+  configureCloud: value => invokeLocal('cloud:configure', value),
+  listCodexModels: () => invokeLocal('cloud:codex-models'),
   warmCloud: () => ipcRenderer.invoke('cloud:warm'),
   installModel: source => invokeLocal('model:install', source),
   cancelModel: () => ipcRenderer.invoke('model:cancel'),
@@ -21,6 +29,7 @@ contextBridge.exposeInMainWorld('workbench', {
   listMaterials: () => ipcRenderer.invoke('materials:list'),
   importMaterials: () => invokeLocal('materials:import'),
   saveMaterial: item => invokeLocal('materials:save', item),
+  changeRole: input => invokeLocal('materials:role', input),
   removeMaterial: name => ipcRenderer.invoke('materials:remove', name),
   enableMaterials: (enabled, mode) => ipcRenderer.invoke('materials:enable', { enabled, mode }),
   setWindowPrivacy: enabled => ipcRenderer.invoke('window:privacy', enabled),

@@ -13,7 +13,10 @@ test('builds exclude connection files and expose no address getter', () => {
   assert.deepEqual(require('../campus-connection.example.json'), { baseUrl: '' });
   let bridge;
   vm.runInNewContext(require('node:fs').readFileSync(require.resolve('../src/preload.cjs'), 'utf8'), {
-    require: () => ({ contextBridge: { exposeInMainWorld: (_, api) => { bridge = api; } } }),
+    require: () => ({
+      contextBridge: { exposeInMainWorld: (_, api) => { bridge = api; } },
+      ipcRenderer: { on() {} },
+    }),
   });
   assert.equal('getCampusConnection' in bridge, false);
 });

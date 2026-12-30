@@ -20,6 +20,7 @@ async function workspace(workbench = {}, standalone = false) {
       setAttribute(name, value) { this.attributes[name] = value; },
       classList: { add() {}, remove() {}, toggle() {} },
       get firstElementChild() { return this.children[0]; },
+      get options() { return this.children; },
       getBoundingClientRect() { return { top: 0 }; },
       set id(value) { this._id = value; elements.set(value, this); },
       get id() { return this._id; },
@@ -31,6 +32,7 @@ async function workspace(workbench = {}, standalone = false) {
     };
   }
   const context = {
+    Option: class { constructor(text, value) { this.text = text; this.value = value; } },
     window: { location: { search: standalone ? '?standalone' : '' }, workbench: {
       onAnswer() {}, onBusinessState() {}, onRecordWarning() {}, onModelProgress() {}, restoreAccount: () => new Promise(() => {}),
       getConfig: () => new Promise(() => {}),
@@ -146,6 +148,23 @@ test('已配置个人密钥时仍须先验证校内账号，验证前隐藏侧�
   assert.equal(configReads, 0);
 });
 
+test('开始面试后立即切到知识库，开场完成不抢回工作台', async () => {
+  const opening = Promise.withResolvers();
+  const { context, elements } = await workspace({ startInterview: () => opening.promise }, true);
+  const views = [{ id: 'workspace' }, { id: 'local-knowledge' }];
+  context.document.querySelectorAll = selector => selector === '.view' ? views : [];
+  const run = code => vm.runInContext(code, context);
+  run("config={practice:{threshold:0.015,silenceMs:500}}; workspaceServices={asr:true}; showBusiness({local:true}); showView('workspace')");
+  const started = elements.get('capture').onclick();
+  run("showView('knowledge')");
+  opening.resolve({ local: true, interview: { interview_session_id: 'nav' } });
+  await started;
+  assert.equal(run('captureBusy'), true);
+  assert.equal(views[0].hidden, true);
+  assert.equal(views[1].hidden, false);
+  await run('stopCapture()');
+});
+
 test('工作台按钮独立于自动提问：预先开启、采音中提交、继续自动分段和停止后复位', async () => {
   const { context, elements } = await workspace({ async transcribe() { return { text: '', elapsedMs: 1 }; } });
   vm.runInContext("config = {practice: {threshold: 0.015, silenceMs: 500}, asr: {ready: false}}; showBusiness({username:'student', interview:{}})", context);
@@ -195,8 +214,7 @@ test('本机按 G 开场并跨停顿收集，再按 G 停止并整段提问，�
   const run = code => vm.runInContext(code, context);
   run("config = {practice:{threshold:0.015, silenceMs:500, answerSkill:'test'}}; answerSkills=[{id:'test', name:'测试'}];" +
     "workspaceServices={asr:true}; showBusiness({local:true}); cloudEnabled=true; $('auto-ask').checked=true");
-  elements.get('source').value = 'microphone';
-  await elements.get('source').onchange();
+  await run("selectInterviewMode('microphone')");
   assert.equal(await pressG(context), true);
   assert.equal(starts, 1);
   assert.equal(elements.get('long-audio').attributes['aria-pressed'], 'true');
@@ -225,8 +243,7 @@ test('自动采音中按 G 保留当前语音，停止后可用原采音按钮�
   }, true);
   const run = code => vm.runInContext(code, context);
   run("config={practice:{threshold:0.015,silenceMs:500}}; workspaceServices={asr:true}; showBusiness({local:true,interview:{interview_session_id:'a'}})");
-  elements.get('source').value = 'microphone';
-  await elements.get('source').onchange();
+  await run("selectInterviewMode('microphone')");
   await elements.get('capture').onclick();
   run('for (let i=0; i<3; i++) capture.segmenter.push(new Int16Array(1600), 0.1)');
   await pressG(context);
@@ -325,6 +342,12 @@ test('全自动默认用 Smart Turn 独立判停，短回答不抢在问题前�
   const run = code => vm.runInContext(code, context);
   run("config={practice:{threshold:0.015,silenceMs:500}};showBusiness({local:true,interview:{interview_session_id:'test'}})");
   const toggle = elements.get('turn-detector');
+  const modes = elements.get('interview-mode');
+  const auto = elements.get('mode-auto'), manual = elements.get('mode-manual');
+  assert.equal(elements.get('source-field').hidden, true);
+  assert.equal(modes.hidden, false);
+  assert.equal(auto.attributes['aria-pressed'], 'true');
+  assert.equal(manual.attributes['aria-pressed'], 'false');
   assert.equal(elements.get('turn-mode').hidden, false);
   assert.equal(toggle.value, 'smart');
   await run('refreshWorkspaceServices()');
@@ -332,6 +355,7 @@ test('全自动默认用 Smart Turn 独立判停，短回答不抢在问题前�
   const capture = elements.get('capture');
   await capture.onclick();
   assert.equal(toggle.disabled, true);
+  assert.equal(modes.disabled, true);
   assert.equal(prepared, 1);
   const [system, mic] = run('captureInputs.map(x=>x.segmenter)');
   frames(system, 4, true);
@@ -362,12 +386,19 @@ test('全自动默认用 Smart Turn 独立判停，短回答不抢在问题前�
   assert.equal(fixed.frames.length, 0);
   await capture.onclick();
   toggle.value = 'smart';
-  elements.get('source').value = 'dual';
-  await elements.get('source').onchange();
+  assert.equal(modes.disabled, false);
+  await manual.onclick();
+  assert.equal(auto.attributes['aria-pressed'], 'false');
+  assert.equal(manual.attributes['aria-pressed'], 'true');
   assert.equal(elements.get('turn-mode').hidden, true);
+  assert.equal(elements.get('long-audio').hidden, false);
   await capture.onclick();
   assert.equal(run('captureInputs.some(c=>c.options.predictTurn)'), false);
   await capture.onclick();
+  await auto.onclick();
+  assert.equal(auto.attributes['aria-pressed'], 'true');
+  assert.equal(elements.get('turn-mode').hidden, false);
+  assert.equal(elements.get('long-audio').hidden, true);
   assert.equal(requests.length, 2);
 });
 
@@ -449,7 +480,7 @@ test('全自动双路不需 G，合并短停顿，保留非提问发言，只有
   const run = code => vm.runInContext(code, context);
   run("config={practice:{threshold:0.015,silenceMs:500,answerSkill:'test'}}; answerSkills=[{id:'test',name:'测试'}];" +
     "workspaceServices={asr:true}; showBusiness({local:true}); cloudEnabled=true; $('auto-ask').checked=true");
-  assert.equal(elements.get('source').value, 'dual-auto');
+  assert.equal(elements.get('mode-auto').attributes['aria-pressed'], 'true');
   elements.get('turn-detector').value = 'silence';
   await elements.get('auto-ask').onchange();
   await elements.get('capture').onclick();
@@ -505,6 +536,64 @@ test('全自动双路保留重复转写，只回答一次；候选人作答后�
   assert.equal(duplicate.children[1].hidden, false);
 });
 
+test('工作台一键连接本机 Codex，显示实际模型，自动回答保持关闭，读取失败可重试', async () => {
+  const attempts = [];
+  const { context, elements } = await workspace({
+    async configureCloud(input) {
+      attempts.push({ ...input });
+      if (attempts.length === 1) throw new Error('请先登录 Codex');
+      return { enabled: true, provider: 'codex', service: '本机 Codex', model: 'second', effort: 'max',
+        codexModels: [{ model: 'first', isDefault: true, efforts: ['low'] }, { model: 'second', efforts: ['low', 'max'] }] };
+    },
+    async stopAnswer() {},
+  }, true);
+  vm.runInContext('renderCloud({enabled:false})', context);
+  const connect = elements.get('codex-connect');
+  assert.equal(connect.hidden, false);
+  const first = connect.onclick();
+  assert.equal(connect.disabled, true);
+  assert.equal(elements.get('codex-use-local').disabled, true);
+  await first;
+  assert.match(elements.get('toast').textContent, /请先登录/);
+  assert.equal(connect.disabled, false);
+  assert.equal(elements.get('auto-ask').disabled, true);
+  await connect.onclick();
+  assert.deepEqual(attempts[1], { provider: 'codex', useLocalConfig: true });
+  assert.equal(connect.hidden, true);
+  assert.equal(elements.get('codex-model').value, 'second');
+  assert.equal(elements.get('codex-model').options.length, 2);
+  assert.equal(elements.get('codex-effort').value, 'max');
+  elements.get('codex-model').value = 'first';
+  elements.get('codex-model').onchange();
+  assert.equal(elements.get('codex-effort').value, 'low');
+  assert.match(elements.get('cloud-action').textContent, /本机 Codex · second · 手动提问/);
+  assert.match(elements.get('cloud-status').textContent, /second · max/);
+  assert.equal(elements.get('auto-ask').disabled, false);
+  assert.equal(elements.get('auto-ask').checked, false);
+  vm.runInContext("renderCloud({enabled:true,service:'百炼',model:'deepseek'})", context);
+  assert.equal(connect.hidden, true);
+  assert.equal(elements.get('codex-use-local').hidden, true);
+});
+
+test('面试低延迟仅切换当前 Codex 模型的推理强度，已在 low 和不支持时隐藏入口', async () => {
+  const attempts = [];
+  const status = { enabled: true, provider: 'codex', service: '本机 Codex', model: 'preferred', effort: 'max' };
+  const { context, elements } = await workspace({
+    async configureCloud(input) { attempts.push({ ...input }); return { ...status, effort: input.effort }; },
+    async stopAnswer() {},
+  }, true);
+  const render = data => vm.runInContext('renderCloud(' + JSON.stringify(data) + ')', context);
+  render(status);
+  const fast = elements.get('codex-fast');
+  assert.equal(fast.hidden, false);
+  await fast.onclick();
+  assert.deepEqual(attempts, [{ provider: 'codex', model: 'preferred', effort: 'low' }]);
+  assert.equal(fast.hidden, true);
+  assert.equal(elements.get('auto-ask').checked, false);
+  render({ ...status, codexModels: [{ model: 'preferred', efforts: ['max'] }] });
+  assert.equal(fast.hidden, true);
+});
+
 async function codexInterview(t) {
   const { LocalSession, interviewerSegment } = require('../src/local-session.cjs');
   const session = new LocalSession();
@@ -528,7 +617,7 @@ async function codexInterview(t) {
   const run = code => vm.runInContext(code, context);
   run("config={practice:{answerSkill:'test'}};answerSkills=[{id:'test',name:'测试'}];" +
     "showBusiness({local:true,interview:{interview_session_id:'auto'}});captureSource='dual-auto';" +
-    "$('codex-model').options=[{}];renderCloud({enabled:true,provider:'codex',service:'本机 Codex',model:'test'});");
+    "renderCloud({enabled:true,provider:'codex',service:'本机 Codex',model:'test'});");
   const auto = elements.get('auto-ask');
   auto.checked = true;
   await auto.onchange();
@@ -739,8 +828,7 @@ test('双路明确关闭连续对话后，切换自动回答或 G 手动模式�
   await automatic.onchange();
   automatic.checked = true;
   await automatic.onchange();
-  elements.get('source').value = 'dual';
-  await elements.get('source').onchange();
+  await elements.get('mode-manual').onclick();
   assert.deepEqual(changes, [true, false]);
   assert.equal(vm.runInContext('questionOptions().conversationId', context), undefined);
 });
@@ -760,8 +848,8 @@ test('本机双路 G 只切换面试官，候选人持续转写且无提问入�
   }, true);
   const run = code => vm.runInContext(code, context);
   run("config={practice:{threshold:0.015,silenceMs:500,answerSkill:'test'}}; answerSkills=[{id:'test',name:'测试'}];" +
-    "workspaceServices={asr:true}; showBusiness({local:true}); cloudEnabled=true; $('auto-ask').checked=true; $('source').value='dual'");
-  await elements.get('source').onchange();
+    "workspaceServices={asr:true}; showBusiness({local:true}); cloudEnabled=true; $('auto-ask').checked=true");
+  await elements.get('mode-manual').onclick();
   await elements.get('capture').onclick();
   const [system, mic] = run('captureInputs');
   assert.equal(system.recording, false);

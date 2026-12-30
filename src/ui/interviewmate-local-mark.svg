@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="IM 合字" width="256" height="256" color="#131517" fill="currentColor" viewBox="0 0 32 32">
+  <circle cx="16" cy="16" r="14.7" fill="none" stroke="currentColor" stroke-width="1.55"/>
+  <g transform="translate(6.336 6.336) scale(0.151)">
+    <path fill-rule="evenodd" d="M2 30L19 13V115H2ZM29 13L76 52L123 13V115H105V94H100Q94 94 94 88V78H86L94 64V55L76 71L29 32ZM29 45L57 68L63 78H56V88Q56 94 50 94H47V115H29Z"/>
+  </g>
+</svg>

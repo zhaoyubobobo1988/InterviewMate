@@ -136,12 +136,20 @@
         </section>
         <label id="chinese-option" class="check-label" hidden><input id="show-chinese" type="checkbox">显示中文对照</label>
         <span id="campus-status" role="status" hidden></span>
+        <button id="codex-connect" class="button secondary" type="button" hidden title="使用本机 Codex 的 ChatGPT 登录、模型和推理强度。提问时才发送文字并使用账号额度。">一键使用本机 Codex</button>
         <button id="cloud-action" class="button secondary" type="button" hidden>设置云端回答</button>
         <span id="interview-notice" class="status-pill" role="status" hidden></span>
       </section>
       <p id="kb-home-status" class="field-note" role="status" hidden></p>
       <section class="capture-bar" aria-label="采音控制">
-        <label>采集音源<select id="source" disabled><option id="dual-auto-source" value="dual-auto" hidden>双路面试 · 全自动</option><option id="dual-source" value="dual" selected>麦克风和系统声音</option><option value="microphone">麦克风</option><option value="system">系统声音（电脑播放）</option></select></label>
+        <label id="source-field">采集音源<select id="source" disabled><option value="dual" selected>麦克风和系统声音</option><option value="microphone">麦克风</option><option value="system">系统声音（电脑播放）</option></select></label>
+        <fieldset id="interview-mode" hidden title="暂停采音后可切换面试模式">
+          <legend>面试模式</legend>
+          <div>
+            <button id="mode-auto" type="button" aria-pressed="true">全自动</button>
+            <button id="mode-manual" type="button" aria-pressed="false">G 手动</button>
+          </div>
+        </fieldset>
         <label id="turn-mode" hidden title="Smart Turn 首次启用下载约 8.7 MB，之后在本机判断停顿。暂停采音后可切换。">断句方式<select id="turn-detector"><option value="smart">Smart Turn</option><option value="silence">固定静音</option></select></label>
         <button id="interview-end" class="button primary" type="button" hidden>结束面试</button>
         <label class="check-label kb-home"><input type="checkbox" id="kb-home-enabled" disabled aria-describedby="kb-home-status">个人知识库</label>
@@ -202,6 +210,19 @@
         <span class="status-pill" id="materials-count"></span>
       </header>
       <fieldset id="materials-fields" disabled>
+        <section class="kb-content" id="roles-panel" aria-labelledby="roles-title" hidden>
+          <div class="kb-line">
+            <h2 id="roles-title">面试岗位</h2>
+            <select id="role-select" aria-label="本次面试岗位"></select>
+            <button class="button secondary" id="role-edit" type="button">编辑岗位</button>
+            <button class="button primary" id="role-new" type="button">新建岗位</button>
+          </div>
+          <p id="role-summary" class="description"></p>
+          <div id="role-preview" hidden>
+            <div><strong>常驻画像</strong><div class="answer-body" id="role-profile-preview"></div></div>
+            <div><strong>复盘提醒</strong><div class="answer-body" id="role-notes-preview"></div></div>
+          </div>
+        </section>
         <section class="kb-settings">
           <label id="materials-mode-field" hidden>使用方式
             <select id="materials-mode">
@@ -277,30 +298,56 @@
           <div class="cloud-heading">
             <h2>云端回答</h2>
             <span id="cloud-status" class="status-pill" role="status">仅本机转写</span>
+            <button class="button quiet" type="button" id="cloud-clear" hidden>停用回答</button>
           </div>
-          <p class="field-note">提问会发送本题文字、回答风格和语言要求。开启知识库后会按所选方式附上相关片段或全部正文。连续对话会附上本场相关前文，双路面试会包含麦克风转写的候选人发言。录音留在本机。</p>
-          <div class="cloud-source">
-            <label>回答方式
-              <select id="cloud-provider">
-                <option value="api">百炼 / DeepSeek · API Key</option>
-                <option value="codex">本机 Codex · ChatGPT 登录</option>
-              </select>
-            </label>
-            <label id="codex-selection" hidden>Codex 模型<select id="codex-model" required disabled></select></label>
-            <button id="codex-refresh" class="button secondary" type="button" hidden>刷新模型</button>
+          <div id="cloud-provider" role="group" aria-label="回答来源">
+            <button id="source-codex" type="button" aria-pressed="true">本机 Codex</button>
+            <button id="source-official" type="button" aria-pressed="false">官方 API</button>
+            <button id="source-third" type="button" aria-pressed="false">第三方服务</button>
           </div>
-          <p id="codex-note" class="field-note" hidden>使用本机 Codex 的 ChatGPT 登录，无需填写 API Key。文字会发给 OpenAI，需联网并使用账号额度。启用后只保存模型选择，会替换原有的 API 配置。</p>
-          <fieldset class="cloud-fields" id="api-fields">
-            <label>OpenAI 兼容地址<input type="url" id="cloud-url" required maxlength="500" autocomplete="off" spellcheck="false" placeholder="百炼北京业务空间地址或 DeepSeek 官方地址"></label>
-            <label>模型 ID<input id="cloud-model" required maxlength="90" autocomplete="off" spellcheck="false"></label>
-            <label>API Key<input id="cloud-key" type="password" required maxlength="2048" autocomplete="off" spellcheck="false" placeholder="输入对应服务的密钥"></label>
+          <fieldset id="codex-selection" class="cloud-fields">
+            <div class="cloud-actions">
+              <button id="codex-use-local" class="button primary" type="button">一键使用本机 Codex</button>
+              <button id="codex-refresh" class="button secondary" type="button">检测模型</button>
+                <button id="codex-fast" class="button secondary" type="button" hidden>切到低延迟 · low</button>
+            </div>
+              <p class="field-note" id="codex-note">复用本机 ChatGPT 登录和模型偏好，提问使用该账号额度。实时面试建议选 low，仅在 InterviewMate 生效。切换后请重新开启随题发送和自动回答。</p>
+            <div id="codex-options" class="cloud-row" hidden>
+              <label>Codex 模型<select id="codex-model" required></select></label>
+              <label>推理强度<select id="codex-effort"></select></label>
+            </div>
+          </fieldset>
+          <fieldset id="api-fields" class="cloud-fields" hidden disabled>
+            <div id="cloud-library" class="cloud-actions" hidden>
+              <label>已添加的配置<select id="cloud-profiles"></select></label>
+              <button class="button secondary" type="button" id="cloud-add">＋ 添加配置</button>
+              <button class="button quiet" type="button" id="cloud-delete">删除</button>
+            </div>
+            <div class="cloud-row">
+              <label><span id="preset-label">模型厂商</span><select id="cloud-preset"></select></label>
+              <label>显示名称<input id="cloud-name" maxlength="64" placeholder="选填，默认使用模型 ID" autocomplete="off"></label>
+            </div>
+            <label>基础地址<input type="url" id="cloud-url" required maxlength="500" autocomplete="off" spellcheck="false" placeholder="https://example.com/v1" aria-describedby="cloud-address-note"></label>
+            <p id="cloud-address-note" class="field-note"></p>
+            <div class="cloud-row">
+              <label>模型 ID<input id="cloud-model" required maxlength="200" autocomplete="off" spellcheck="false" placeholder="填写平台提供的模型或部署 ID"></label>
+              <label>API Key<input id="cloud-key" type="password" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="输入对应平台的密钥"></label>
+            </div>
+            <details id="cloud-advanced">
+              <summary>高级设置 · 自定义请求头和额外参数</summary>
+              <div class="cloud-row">
+                <label>请求头（JSON）<textarea id="cloud-headers" rows="2" maxlength="8192" autocomplete="off" spellcheck="false" placeholder='{"X-Org": "demo"}'></textarea></label>
+                <label>额外请求体（JSON）<textarea id="cloud-extra" rows="2" maxlength="16384" autocomplete="off" spellcheck="false" placeholder='{"temperature": 0.2}'></textarea></label>
+              </div>
+              <p class="field-note">已保存的参数留空沿用，填写 {} 清空。更换平台或地址后需重新填写。</p>
+            </details>
+            <label id="cloud-remember-label"><input type="checkbox" id="cloud-remember">在此电脑上加密记住此配置</label>
           </fieldset>
           <div class="cloud-controls">
-            <label id="cloud-remember-label"><input type="checkbox" id="cloud-remember">在此电脑上加密记住密钥</label>
-            <button class="button quiet" type="button" id="cloud-clear" hidden>关闭并清除密钥</button>
-            <button class="button primary" id="cloud-save" type="submit">启用云端回答</button>
+            <p id="cloud-message" class="field-note" role="status"></p>
+            <button class="button primary" id="cloud-save" type="submit">保存并使用</button>
           </div>
-          <p id="cloud-message" class="field-note" role="status">百炼地址以 /compatible-mode/v1 结尾。仅转写时无需填写。</p>
+          <p class="field-note">只向当前启用的服务发送问题和回答要求。开启知识库或连续对话后，会附带所选资料或对话上下文。录音留在本机。</p>
         </form>
         <section class="settings-section settings-extra audio-check" aria-labelledby="audio-check-title">
           <header class="audio-check-heading">
@@ -400,6 +447,31 @@
       </section>
     </section>
   </main>
+  <dialog id="role-dialog" aria-labelledby="role-title">
+    <form id="role-form">
+      <div class="dialog-heading"><h2 id="role-title">新建岗位</h2><button class="dialog-close" id="role-close" type="button" aria-label="关闭">×</button></div>
+      <fieldset id="role-fields">
+        <label for="role-name">岗位名称</label>
+        <input id="role-name" type="text" required maxlength="40" placeholder="例如 后端开发 · 支付方向">
+        <fieldset id="role-sources"><legend>本岗位可用资料</legend><div id="role-options"></div></fieldset>
+        <div class="kb-line">
+          <label for="role-profile">常驻画像 · 最多 800 字符</label>
+          <button class="button secondary" id="role-generate" type="button">用 Codex 生成画像</button>
+        </div>
+        <p class="description">生成时会将岗位名称和勾选的全文发给 Codex。请核对本人职责、团队成果和数据。</p>
+        <textarea id="role-profile" rows="4" maxlength="800" placeholder="你的背景、负责过的项目、关键技术和成果"></textarea>
+        <label for="role-notes">复盘提醒 · 最多 400 字符</label>
+        <textarea id="role-notes" rows="3" maxlength="400" placeholder="例如 先说我负责的部分，再说团队成果。也可以从面试复盘中带入建议。"></textarea>
+        <p class="description">仅在本机保存。开启随题发送后，每次都会附上岗位、画像和提醒。修改后需要重新开启。</p>
+      </fieldset>
+      <div class="dialog-actions">
+        <button class="button quiet" type="button" id="role-remove">删除岗位</button>
+        <span id="role-status" role="status"></span>
+        <button class="button secondary" id="role-stop" type="button" hidden>停止生成</button>
+        <button class="button primary" id="role-save" type="submit">保存并选用</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="analysis-dialog" aria-labelledby="analysis-title">
     <div class="dialog-heading"><h2 id="analysis-title"></h2><button class="dialog-close" id="analysis-close" type="button" aria-label="关闭">×</button></div>
     <p class="description" id="analysis-note"></p>
@@ -408,6 +480,7 @@
     <div class="dialog-actions">
       <span id="analysis-state" role="status"></span>
       <button class="button quiet" id="analysis-stop" type="button" hidden>停止生成</button>
+      <button class="button secondary" id="analysis-remember" type="button" hidden>带入岗位提醒</button>
       <button class="button secondary" id="analysis-start" type="button">发送并生成</button>
       <button class="button primary" id="analysis-edit" type="button" hidden>核对并编辑</button>
     </div>

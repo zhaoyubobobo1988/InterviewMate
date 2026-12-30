@@ -64,6 +64,91 @@ test('密钥限定在支持的 HTTPS 服务，拒绝相似域名、异常路径�
   assert.equal(cloudProfile({ ...input, baseUrl: 'https://api.deepseek.com/v1/' }).bailian, false);
 });
 
+test('第三方兼容地址允许多种模型和本机免密服务，拒绝重定向参数、鉴权覆盖和传输字段', async () => {
+  const options = { preset: 'custom', baseUrl: 'http://127.0.0.1:9500/v1/', model: 'studio/model:v2' };
+  assert.equal(cloudProfile(options).baseUrl, 'http://127.0.0.1:9500/v1');
+  assert.equal(cloudProfile({ ...options, baseUrl: 'http://[::1]:8080' }).apiKey, '');
+  for (const baseUrl of ['http://example.org', 'https://user@example.org', 'https://example.org/v1?key=x',
+    'https://example.org/v1#key', 'https://example.org/chat/completions/']) {
+    assert.throws(() => cloudProfile({ ...options, baseUrl, apiKey: 'test-key' }), /HTTPS/);
+  }
+  assert.throws(() => cloudProfile({ ...options, baseUrl: 'https://example.org/v1' }), /API Key/);
+  assert.throws(() => cloudProfile({ ...options, headers: { aUthorization: 'secret' } }), /请求头/);
+  assert.throws(() => cloudProfile({ ...options, headers: { 'X-App': 'a\nb' } }), /请求头/);
+  assert.throws(() => cloudProfile({ ...options, extraBody: '[]' }), /JSON/);
+  for (const key of ['messages', 'model', 'stream']) {
+    assert.throws(() => cloudProfile({ ...options, extraBody: { [key]: 'x' } }), /不能覆盖/);
+  }
+});
+
+test('多组官方和第三方配置按当前选择发送，编辑不回显密钥或参数，换地址必须重新授权', async t => {
+  const file = path.join(await temporary(t), 'cloud.local.json');
+  const sent = [];
+  const cloud = new CloudAnswers(file, {}, async (url, options) => {
+    sent.push({ url, headers: options.headers, body: JSON.parse(options.body) });
+    return new Response('data: {"choices":[{"delta":{"content":"好"}}]}\n\ndata: [DONE]\n\n',
+      { headers: { 'content-type': 'text/event-stream' } });
+  });
+  const ask = () => cloud.answer(settings, '提问', () => {}, new AbortController().signal);
+  const official = { preset: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'openai-model', apiKey: 'official-key' };
+  await cloud.configure(official);
+  const first = cloud.settings().activeId;
+  await cloud.configure({ preset: 'custom', baseUrl: 'https://example.org:8088/v1/', model: 'other/model',
+    headers: '{"X-Test":"extra-secret"}', extraBody: '{"temperature":0.3}', apiKey: 'custom-key' });
+  const second = cloud.settings().activeId;
+  assert.equal(cloud.settings().profiles.length, 2);
+  assert.doesNotMatch(JSON.stringify(cloud.settings()), /extra-secret|official-key|custom-key|temperature/);
+  const item = cloud.settings().profiles[1];
+  await assert.rejects(cloud.configure({ ...item, baseUrl: 'https://new.example.com' }), /重新填写/);
+  await cloud.configure({ ...item, model: 'other/new', apiKey: '' });
+  await ask();
+  assert.equal(sent[0].url, 'https://example.org:8088/v1/chat/completions');
+  assert.equal(sent[0].headers['X-Test'], 'extra-secret');
+  assert.equal(sent[0].headers.Authorization, 'Bearer custom-key');
+  assert.equal(sent[0].body.temperature, 0.3);
+  assert.equal(sent[0].body.model, 'other/new');
+  assert.equal(sent[0].body.stream, true);
+  assert.ok(!('thinking' in sent[0].body) && !('enable_thinking' in sent[0].body));
+  await cloud.configure(cloud.settings().profiles[0]);
+  await cloud.configure({ removeId: second });
+  assert.equal(cloud.settings().activeId, first);
+  await ask();
+  assert.equal(sent[1].headers.Authorization, 'Bearer official-key');
+  assert.equal(sent[1].headers['X-Test'], undefined);
+  await cloud.configure({ removeId: first });
+  assert.equal(cloud.settings().enabled, false);
+  assert.deepEqual(cloud.settings().profiles, []);
+  await assert.rejects(fs.access(file), { code: 'ENOENT' });
+});
+
+test('旧百炼密钥配置可继续使用，切换 Codex 和停用不丢加密配置，临时模型不写入文件',
+  { skip: process.platform !== 'win32' }, async t => {
+    const file = path.join(await temporary(t), 'cloud.local.json');
+    const storage = {
+      async isAsyncEncryptionAvailable() { return true; },
+      async encryptStringAsync(text) { return Buffer.from(text); },
+      async decryptStringAsync(bytes) { return { result: bytes.toString() }; },
+    };
+    const create = () => new CloudAnswers(file, storage, undefined, { async select() { return { models: [] }; }, close() {} });
+    const cloud = create();
+    await fs.writeFile(file, JSON.stringify({ encrypted: Buffer.from(JSON.stringify(input)).toString('base64') }));
+    await cloud.restore();
+    assert.equal(cloud.settings().profiles[0].preset, 'bailian');
+    await cloud.configure({ preset: 'custom', baseUrl: 'http://localhost:8899', model: 'temporary' });
+    await cloud.configure({ provider: 'codex', model: 'test' });
+    const restored = create();
+    await restored.restore();
+    assert.equal(restored.status().provider, 'codex');
+    assert.equal(restored.settings().profiles.length, 1);
+    await restored.configure(null);
+    const inactive = create();
+    await inactive.restore();
+    assert.equal(inactive.status().enabled, false);
+    assert.equal(inactive.settings().profiles.length, 1);
+    await inactive.configure(inactive.settings().profiles[0]);
+    assert.equal(inactive.status().service, '百炼');
+  });
+
 test('百炼只接收当前题与风格，跨字节分片只展示正文，关闭后不再请求', async t => {
   const file = path.join(await temporary(t), 'cloud.local.json');
   const history = [];
@@ -147,6 +232,55 @@ test('导入和粘贴 Markdown 保留原文，重启、替换、移除后旧提�
   assert.throws(() => library.forQuestion(next.activeId), /已变更/);
   assert.equal(await fs.readFile(file('说明.markdown'), 'utf8'), expected[1]);
   assert.equal(library.state().documents.length, 2);
+});
+
+test('岗位按名称隔离资料、画像和提醒，旧资料可直接升级，API 仍读取全部原文', async t => {
+  const file = path.join(await temporary(t), 'materials.local.json');
+  const docs = [{ name: '研发', text: '星港订单优化' }, { name: '运营', text: '星港订单推广' }];
+  await fs.writeFile(file, JSON.stringify(docs));
+  const library = new LocalMaterials(file);
+  await library.load();
+  const role = { name: '后端', names: ['研发'], profile: '本人负责索引', notes: '先给结论' };
+  await library.changeRole({ action: 'save', role });
+  const tool = library.questionContext(library.enable(true, 'tool', true).activeId);
+  assert.deepEqual(tool.lookup('星港订单').map(item => item.name), ['研发']);
+  await library.changeRole({ action: 'save', role: { name: '市场', names: ['运营'], profile: '', notes: '' } });
+  assert.throws(() => tool.lookup('星港订单'), /设置已变更/);
+  await library.changeRole({ action: 'select', name: role.name });
+  const restored = new LocalMaterials(file);
+  await restored.load();
+  assert.deepEqual(restored.state(), library.state());
+  const current = (mode, codex) => restored.questionContext(restored.enable(true, mode, codex).activeId);
+  assert.deepEqual(current('full', true), {
+    materials: [docs[0].text], roleContext: { name: role.name, profile: role.profile, notes: role.notes },
+  });
+  assert.deepEqual(current('full', false), { materials: docs.map(d => d.text) });
+  await restored.remove('研发');
+  await restored.add([docs[0]]);
+  assert.deepEqual(current('smart', true).materials, []);
+  await restored.changeRole({ action: 'remove', name: '后端' });
+  assert.equal(restored.state().selectedRole, '');
+  assert.equal(restored.state().activeId, undefined);
+  assert.equal(restored.state().documents.length, 2);
+});
+
+test('岗位只用明确选中的资料生成画像，拒绝失效的选择和超长提醒', async t => {
+  const library = new LocalMaterials(path.join(await temporary(t), 'docs.json'));
+  await library.add([{ name: '甲', text: '不分享' }, { name: '乙', text: '简历' }]);
+  const role = { name: '研发', names: ['乙'], profile: '', notes: '' };
+  assert.deepEqual(analysisInput({ kind: 'brief', role: role.name, names: role.names }, library.documents), [
+    { label: '目标岗位', text: '研发' }, { label: '[资料2]', text: '简历' },
+  ]);
+  const save = data => library.changeRole({ action: 'save', role: { ...role, ...data } });
+  await assert.rejects(save({ names: ['失效'] }), /资料已变更/);
+  await assert.rejects(save({ notes: '甲'.repeat(401) }), /400/);
+  await assert.rejects(save({ profile: '甲'.repeat(801) }), /800/);
+  await save({});
+  await assert.rejects(save({}), /同名/);
+  await library.remove('乙');
+  assert.throws(() => library.enable(true, 'smart'), /添加个人资料/);
+  await library.changeRole({ action: 'select', name: '' });
+  assert.deepEqual(library.forQuestion(library.enable(true).activeId), ['不分享']);
 });
 
 test('只允许导入 Markdown、PDF 与 DOCX，导入失败不覆盖以前保存的资料', async t => {
@@ -491,6 +625,23 @@ test('本机预识别仅复用同一段完整语音和相同热词，候选人�
   asr.prime(pcm, '甲');
   asr.discardPreview();
   assert.equal((await asr.transcribe(pcm, '甲', signal, true)).text, '7');
+});
+
+test('Codex 跨话题接着追问会沿用刚才点名的旧项目，不混入上一话题或之后的内容', () => {
+  const session = new LocalSession(), scope = session.resetConversation(true);
+  const say = (id, speaker, text) => session.recordSpeech(id, speaker, text, scope);
+  say('old', 'interviewer', '蓝鲸服务怎么回滚？');
+  say('fact', 'candidate', '回滚口令是枫桥，只有运维组执行。');
+  say('other', 'interviewer', '缓存清理如何做？');
+  say('long', 'candidate', '清理缓存时我会检查日志。'.repeat(440));
+  say('return', 'interviewer', '回到蓝鲸服务，之前说过的回滚口令是什么？');
+  say('reply', 'candidate', '枫桥。');
+  say('follow', 'interviewer', '那这个操作由谁执行？');
+  say('later', 'candidate', '未发生的信息。');
+  const recent = session.dialogueBefore(scope, 'follow', '那这个操作由谁执行？');
+  assert.ok(recent.some(item => item.recalled && item.text.includes('运维组')));
+  assert.doesNotMatch(JSON.stringify(recent), /未发生的信息/);
+  assert.equal(recent.filter(item => item.recalled).length, 2);
 });
 
 test('长场次能追问早期双方发言，和近期合计不超过 5000 字，不引入未来话题', () => {

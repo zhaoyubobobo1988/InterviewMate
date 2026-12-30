@@ -1,6 +1,6 @@
 const { randomUUID } = require('node:crypto');
 const { LOCAL_PROFILE } = require('./interview-records.cjs');
-const { buildSearch, excerptForQuestion, lookupTerms } = require('./material-search.cjs');
+const { buildSearch, excerptForQuestion, lookupTerms, needsTopic, recentTopic } = require('./material-search.cjs');
 
 // A pause can end an ASR segment in the middle of a question. Never send a
 // fragment on a timer: the interviewer may still be adding constraints.
@@ -220,7 +220,7 @@ class LocalSession {
     return true;
   }
 
-  dialogueBefore(conversationId, id) {
+  dialogueBefore(conversationId, id, currentQuestion) {
     if (!conversationId) return [];
     if (conversationId !== this.conversationId) throw new Error('对话上下文已变更，请重新提问');
     // A manual question can be selected after newer speech has already arrived.
@@ -252,7 +252,8 @@ class LocalSession {
         last.speaker = speaker;
       } else blocks.push({ order: blocks.length, speaker, text });
     }
-    const question = this.dialogue[end].text;
+    let question = currentQuestion ?? this.dialogue[end].text;
+    if (currentQuestion && needsTopic(question)) question += '\n' + recentTopic(recent);
     const recalled = [];
     for (const { speaker, heading, text } of recall(blocks, question)) {
       if (heading) recalled.push({ speaker: 'interviewer', text: excerpt(heading, 100), recalled: true });
