@@ -122,6 +122,92 @@ test('Codex 手选推理强度只接受当前模型支持的值', async t => {
   assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')), manual);
 });
 
+test('原生会话只预读一次，按编号读所选原文，后续只补发两题之间的实际转写', async t => {
+  const { cloud, file, requests, send, notify, child } = await setup(t);
+  await cloud.configure(selected);
+  const library = new LocalMaterials(file + '.materials', () => cloud.resetNative());
+  await library.add([{ name: '姓名-简历.pdf', text: '角色'.repeat(80) + '项目代号青石' },
+    { name: '私有.docx', text: '未授权正文' }]);
+  await library.changeRole({ action: 'save', role: { name: '研发', names: ['姓名-简历.pdf'], profile: '后端', notes: '' } });
+  const { activeId } = library.enable(true, 'native');
+  const input = { ...context, ...library.questionContext(activeId), continuous: true };
+  assert.equal(input.lookup, undefined);
+  const emitted = [];
+  const turns = [];
+  const ask = end => cloud.answer({ ...input, speech, end }, speech[end].text, e => emitted.push(e), new AbortController().signal);
+  const speech = [
+    { speaker: 'interviewer', text: '介绍一下项目' },
+    { speaker: 'candidate', text: '我补充一下，调度归我负责' },
+    { speaker: 'interviewer', text: '那怎么设计的？' },
+    { speaker: 'candidate', text: '尚未说出的新话题' },
+  ];
+  const next = once(child, 'turn');
+  const prep = cloud.prepareNative(input);
+  const [{ threadId }] = await next;
+  const duplicate = cloud.prepareNative(input);
+  const first = ask(0);
+  const start = requests.find(r => r.method === 'thread/start').params;
+  assert.equal(start.ephemeral, true);
+  assert.deepEqual(start.dynamicTools.map(tool => tool.name), ['read_interview_files']);
+  assert.deepEqual(start.environments, []);
+  assert.doesNotMatch(JSON.stringify(requests), /未授权正文|姓名-简历|项目代号青石/);
+  const read = args => {
+    send({ id: 900, method: 'item/tool/call', params: { threadId, tool: 'read_interview_files', arguments: args } });
+    return requests.at(-1).result.contentItems[0].text;
+  };
+  assert.match(read({ ids: [1], offset: 160 }), /项目代号青石/);
+  assert.match(read({ ids: [1], find: '青石' }), /项目代号青石/);
+  function finish(id, delta) {
+    notify('item/agentMessage/delta', id, { delta });
+    notify('turn/completed', id, { turn: { status: 'completed' } });
+  }
+  child.on('turn', params => {
+    turns.push(params);
+    finish(params.threadId, 'AI 示例内容');
+  });
+  finish(threadId, '已就绪');
+  assert.deepEqual(await prep, { count: 1 });
+  await Promise.all([first, duplicate]);
+  await ask(2);
+  assert.deepEqual(turns.map(x => x.threadId), [threadId, threadId]);
+  assert.equal(requests.filter(r => r.method === 'thread/start').length, 1);
+  const items = requests.filter(r => r.method === 'thread/inject_items');
+  assert.equal(items.length, 2);
+  assert.match(JSON.stringify(items[0]), /研发/);
+  assert.match(JSON.stringify(items[1]), /候选人实际发言.*调度归我负责/);
+  assert.doesNotMatch(JSON.stringify(turns[1]), /介绍一下项目|AI 示例内容|调度归我负责|项目代号青石/);
+  assert.doesNotMatch(JSON.stringify(requests), /尚未说出|未授权正文|姓名-简历/);
+  assert.deepEqual(emitted.map(e => e.type), ['start', 'delta', 'done', 'start', 'delta', 'done']);
+  await ask(0);
+  assert.notEqual(turns.at(-1).threadId, threadId);
+  assert.equal(cloud.native.id, threadId);
+  library.enable(false);
+  assert.equal(requests.at(-1).params.threadId, threadId);
+  assert.equal(requests.at(-1).method, 'thread/unsubscribe');
+  assert.throws(input.documents, /资料设置已变更/);
+});
+
+test('原生会话无需知识库，关闭连续对话按单题隔离，清空和改模型释放原会话', async t => {
+  const { cloud, requests, child, notify } = await setup(t);
+  await cloud.configure(selected);
+  child.on('turn', ({ threadId }) => {
+    notify('item/agentMessage/delta', threadId, { delta: '回答' });
+    notify('turn/completed', threadId, { turn: { status: 'completed' } });
+  });
+  const ask = continuous => cloud.answer({ ...context, retrieval: 'native', continuous },
+    '什么是缓存？', () => {}, new AbortController().signal);
+  await ask(false);
+  await ask(false);
+  await ask(true);
+  await ask(true);
+  cloud.resetNative();
+  await ask(true);
+  await cloud.configure({ ...selected, model: 'second' });
+  assert.deepEqual(requests.filter(r => r.method === 'turn/start').map(r => r.params.threadId), ['1', '2', '3', '3', '4']);
+  assert.equal(requests.filter(r => r.method === 'thread/unsubscribe').length, 4);
+  assert.ok(requests.filter(r => r.method === 'thread/start').every(r => !r.params.dynamicTools.length));
+});
+
 test('Codex 每题隔离，双路前文与 Markdown 随题发送，只透传回答正文', async t => {
   const { cloud, child, notify, requests, send } = await setup(t);
   await cloud.configure(selected);

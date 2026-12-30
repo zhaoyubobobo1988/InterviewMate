@@ -80,14 +80,14 @@ class LocalMaterials {
 
   enable(enabled, mode = 'full', codex = true) {
     if (typeof enabled !== 'boolean') throw new Error('资料开关无效');
-    if (!['smart', 'full', 'tool'].includes(mode)) throw new Error('资料使用方式无效');
+    if (!['native', 'smart', 'full', 'tool'].includes(mode)) throw new Error('资料使用方式无效');
     const role = enabled && codex ? this.roles.find(item => item.name === this.selectedRole) : undefined;
     const selected = role ? this.documents.filter(doc => role.names.includes(doc.name)) : this.documents;
     if (enabled && !selected.length && !role?.profile && !role?.notes) throw new Error('请先添加个人资料或填写岗位画像');
     if (enabled || this.activeId) this.onSelectionChange?.();
     this.role = role;
     this.selected = enabled ? selected : undefined;
-    this.lookup = enabled && mode !== 'full' && selected.length ? indexMaterials(selected) : undefined;
+    this.lookup = enabled && ['smart', 'tool'].includes(mode) && selected.length ? indexMaterials(selected) : undefined;
     this.activeId = enabled ? randomUUID() : undefined;
     this.mode = enabled ? mode : undefined;
     return this.state();
@@ -109,6 +109,12 @@ class LocalMaterials {
     this.checkSelection(id);
     const role = this.role;
     const fixed = role ? { roleContext: { name: role.name, profile: role.profile, notes: role.notes } } : {};
+    if (this.mode === 'native') {
+      return { ...fixed, retrieval: 'native', documents: () => {
+        this.checkSelection(id);
+        return this.selected;
+      } };
+    }
     if (!this.lookup) return { ...fixed, materials: this.selected.map(item => item.text) };
     return {
       ...fixed,
@@ -129,7 +135,7 @@ class LocalMaterials {
     return this.enable(false);
   }
 
-  async importFiles(files) {
+  async importFiles(files, root) {
     const { documents, warnings } = await new Promise((resolve, reject) => {
       const worker = new Worker(path.join(__dirname, 'material-import.cjs'), {
         workerData: { files, extensions: MATERIAL_EXTENSIONS, budget: MAX_TEXT_BYTES, cMaps: this.cMaps },
@@ -138,6 +144,7 @@ class LocalMaterials {
       worker.once('error', reject);
       worker.once('exit', code => { if (code) reject(new Error('文档读取进程已退出')); });
     });
+    if (root) documents.forEach((item, i) => { item.name = path.relative(root, files[i]); });
     if (new Set(documents.map(item => item.name)).size !== documents.length) {
       throw new Error('本次选择了同名文件，请分别重命名后导入');
     }
@@ -158,4 +165,18 @@ class LocalMaterials {
   }
 }
 
-module.exports = { LocalMaterials, MATERIAL_EXTENSIONS };
+async function folderFiles(root) {
+  const files = [];
+  async function visit(dir) {
+    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+      if (entry.name.startsWith('.') || entry.name.startsWith('~$') || entry.name === 'node_modules') continue;
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) await visit(file);
+      else if (entry.isFile() && MATERIAL_EXTENSIONS.includes(path.extname(file).slice(1).toLowerCase())) files.push(file);
+    }
+  }
+  await visit(root);
+  return files;
+}
+
+module.exports = { LocalMaterials, MATERIAL_EXTENSIONS, folderFiles };

@@ -7,6 +7,27 @@
   const selectedRole = () => codex && state?.selectedRole ? state.roles.find(r => r.name === state.selectedRole) : undefined;
   const dialog = $('role-dialog');
   let editingRole;
+  let conversation, preparation;
+
+  function prepare() {
+    preparation = undefined;
+    if (!conversation || !state?.activeId || mode() !== 'native') return;
+    const count = selectedRole()?.names.length ?? state.documents.length;
+    if (!count) return;
+    const request = preparation = { status: 'Codex 正在预读…' };
+    const start = performance.now();
+    api.prepareMaterials(state.activeId, conversation).then(result => {
+      if (preparation !== request) return;
+      request.status = 'Codex 已读 ' + result.count + '/' + count + ' 份 · ' +
+        ((performance.now() - start) / 1000).toFixed(1) + ' 秒';
+      renderSwitches();
+    }, error => {
+      if (preparation !== request) return;
+      request.status = '预读失败 · ' + error.message;
+      renderSwitches();
+      toast(request.status);
+    });
+  }
 
   function renderRole() {
     $('roles-panel').hidden = !codex;
@@ -18,7 +39,7 @@
     $('role-edit').hidden = !role;
     $('role-preview').hidden = !role;
     $('role-summary').textContent = role
-      ? '已选 ' + role.names.length + ' 份资料。开启随题发送后，画像和提醒会随每个问题发给 Codex。切换岗位需重新开启。'
+      ? '已选 ' + role.names.length + ' 份资料。启用后，Codex 可使用画像与复盘提醒。切换岗位需重新启用。'
       : '不同岗位可以选用不同的简历、项目和岗位要求。新建岗位后，可用 Codex 提炼常驻画像。';
     renderAnswerText($('role-profile-preview'), role?.profile || '暂未填写');
     renderAnswerText($('role-notes-preview'), role?.notes || '可从面试记录的复盘中添加');
@@ -33,13 +54,19 @@
     $('materials-home').hidden = !available;
     $('materials-mode-field').hidden = !codex;
     const method = mode();
-    const summary = !count ? '仅岗位背景' : method === 'smart' ? '本机检索并发送片段' : method === 'tool' ? '允许 Codex 检索' : '随题发送 ' + count + ' 份全文';
-    $('materials-home-label').textContent = role ? role.name + ' · ' + summary : summary;
-    $('materials-home-label').title = $('materials-home-label').textContent;
+    const summary = !count ? '仅岗位背景' : method === 'native'
+      ? preparation?.status || (conversation ? 'Codex 预读 ' : 'Codex 可查阅 ') + count + ' 份'
+      : method === 'smart' ? '本机检索并发送片段' : method === 'tool' ? '允许 Codex 检索' : '随题发送 ' + count + ' 份全文';
+    $('materials-home-label').textContent = role && !preparation ? role.name + ' · ' + summary : summary;
+    $('materials-home-label').title = method === 'native' && count
+      ? (role?.name || '全部资料') + ' · ' + count + ' 份。启用后 Codex 可读取正文，连续对话时立即预读并使用账号额度。'
+      : $('materials-home-label').textContent;
     const policy = !count ? '只发送岗位、画像和提醒。' : method === 'smart' ? '先在本机检索，向 Codex 发送最多 4 段相关原文，页面同步显示出处。'
       : method === 'tool' ? '允许 Codex 每题查询一次本机知识库，最多返回 4 段原文，等待时间通常更长。'
         : '向当前云端模型发送' + (role ? '所选岗位的' : '下方全部') + '资料正文，资料越长，每题的输入费用可能越高。';
-    $('materials-note').textContent = available ? '开启后，手动和自动提问都会' + policy + '请先核对隐私信息。'
+    $('materials-note').textContent = method === 'native'
+      ? '启用资料和连续对话后会立即请求 Codex 预读本场所选资料，使用账号额度。之后由 Codex 记住对话、按需查原文。关闭连续对话时仅单题查阅。请先核对隐私信息。'
+      : available ? '开启后，手动和自动提问都会' + policy + '请先核对隐私信息。'
       : '请先添加资料' + (codex ? '或填写岗位画像' : '') + '，再选择是否随题发送。';
     for (const id of ['materials-enabled', 'materials-home-enabled']) {
       $(id).checked = Boolean(state?.activeId);
@@ -99,6 +126,7 @@
       const next = await action();
       if (next) {
         state = next;
+        prepare();
         renderList();
       }
       $('materials-message').textContent = next?.warnings?.join('。') || '';
@@ -169,7 +197,7 @@
     await change(async () => {
       const next = await api.changeRole({ action, name: editingRole, role });
       dialog.close();
-      toast(action === 'remove' ? '已删除岗位，原资料保留' : '已选用「' + role.name + '」，请按需开启随题发送');
+      toast(action === 'remove' ? '已删除岗位，原资料保留' : '已选用「' + role.name + '」，请按需启用面试资料');
       return next;
     });
     $('role-save').disabled = $('role-remove').disabled = $('role-fields').disabled = false;
@@ -198,8 +226,13 @@
         profile: $('role-profile').value.trim(), notes: $('role-notes').value.trim(),
       });
     };
-    $('materials-mode').onchange = () => state?.activeId ? change(() => api.enableMaterials(false)) : renderSwitches();
+    $('materials-mode').onchange = async () => {
+      await change(() => api.enableMaterials(false));
+      resetAutomaticQuestions();
+      renderConversation(conversation);
+    };
     $('materials-import').onclick = () => change(() => api.importMaterials(), '正在本机读取文件…');
+    $('materials-folder').onclick = () => change(() => api.importFolder(), '正在本机读取文件夹…');
     $('materials-paste').onclick = () => edit();
     $('material-close').onclick = () => $('material-dialog').close();
     $('material-form').onsubmit = async event => {
@@ -240,7 +273,15 @@
       $('material-title').textContent = '核对 AI 整理结果';
     },
     get activeId() { return state?.activeId; },
+    get native() { return mode() === 'native'; },
+    setConversation(id) {
+      if (conversation === id) return;
+      conversation = id;
+      prepare();
+      renderSwitches();
+    },
     setCloud(enabled, provider) {
+      preparation = undefined;
       cloud = enabled;
       codex = provider === 'codex';
       if (state) {

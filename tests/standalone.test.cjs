@@ -10,7 +10,7 @@ const { SAMPLE_RATE, pcmToWav } = require('../src/core.cjs');
 const { audioChunks, checkHotwords, hasModel, MODEL_FILES, recognize } = require('../src/local-asr.cjs');
 const { cloudProfile, CloudAnswers } = require('../src/cloud-answers.cjs');
 const { LocalSession, isInterviewQuestion, interviewerSegment, followUpTarget } = require('../src/local-session.cjs');
-const { LocalMaterials, MATERIAL_EXTENSIONS } = require('../src/local-materials.cjs');
+const { LocalMaterials, MATERIAL_EXTENSIONS, folderFiles } = require('../src/local-materials.cjs');
 const { LOCAL_PROFILE, InterviewRecords } = require('../src/interview-records.cjs');
 const { AsrProcess } = require('../src/asr-process.cjs');
 const { analyze, analysisInput } = require('../src/interview-analysis.cjs');
@@ -21,6 +21,20 @@ const input = {
   model: 'deepseek-v4.1-flash-1214', apiKey: 'test-only',
 };
 const settings = { systemPrompt: '简短回答', styleName: '中文' };
+
+test('按文件夹导入保留子目录，同名资料独立，忽略临时文件与不支持的格式', async t => {
+  const root = await temporary(t);
+  const library = new LocalMaterials(path.join(root, 'materials.json'));
+  await fs.mkdir(path.join(root, '项目'));
+  await fs.writeFile(path.join(root, '介绍.md'), '首页');
+  await fs.writeFile(path.join(root, '项目', '介绍.md'), '项目正文');
+  for (const name of ['~$临时.docx', '.隐藏.md', '文件.pptx']) await fs.writeFile(path.join(root, name), '不导入');
+  const { documents, activeId } = await library.importFiles(await folderFiles(root), root);
+  assert.equal(activeId, undefined);
+  assert.deepEqual(Object.fromEntries(documents.map(d => [d.name, d.text])), {
+    '介绍.md': '首页', [path.join('项目', '介绍.md')]: '项目正文',
+  });
+});
 
 async function temporary(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'interviewmate-local-'));

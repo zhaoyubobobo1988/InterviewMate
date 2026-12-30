@@ -100,6 +100,7 @@ function buildLanguageOptions(languages) {
 function questionOptions() {
   const options = interviewLanguage === 'zh' ? {} : { language: interviewLanguage, chinese: $('show-chinese').checked };
   if (standalone && window.MaterialsUI.activeId) options.materialsId = window.MaterialsUI.activeId;
+  if (standalone && window.MaterialsUI.native) options.nativeSession = true;
   if (conversationId) options.conversationId = conversationId;
   return options;
 }
@@ -1211,7 +1212,8 @@ window.workbench.onAnswer(event => {
     card.status.textContent = event.type === 'queued' ? '已识别，等待服务端回答' : '正在请求回答模型';
     if (event.model) card.tag.textContent = `${event.model} · ${card.options.language ? card.label : event.styleName}`;
     if (event.roleName) card.tag.textContent += ' · ' + event.roleName;
-    if (event.retrieval) card.tag.textContent += event.retrieval === 'tool' ? ' · Codex 自主检索' : ' · 本机检索';
+    if (event.retrieval === 'native') card.tag.textContent += ' · Codex 原生会话';
+    else if (event.retrieval) card.tag.textContent += event.retrieval === 'tool' ? ' · Codex 自主检索' : ' · 本机检索';
     else if (event.materialCount) card.tag.textContent += ' · 附 ' + event.materialCount + ' 份全文';
     if (event.historyCount) card.tag.textContent += ' · 前文 ' + event.historyCount + ' 题';
     if (event.dialogueCount) card.tag.textContent += ' · 双路前文 ' + event.dialogueCount + ' 段';
@@ -1587,10 +1589,12 @@ function updateCloudAction() {
 function renderConversation(id) {
   if (conversationId !== id) resetAutomaticQuestions();
   conversationId = id;
+  if (standalone) window.MaterialsUI.setConversation(id);
   $('conversation-enabled').checked = Boolean(id);
   $('conversation-enabled').disabled = !cloudEnabled;
   $('conversation-clear').disabled = !id;
   $('conversation-hint').textContent = !cloudEnabled ? '请先启用云端回答'
+    : id && window.MaterialsUI.native ? 'Codex 原生会话 · 随题发送新增的双方发言'
     : automaticDual() && !id && !conversationOptOut ? '自动回答会开启双方上下文，可单独关闭'
     : dualInterview() ? (id ? '近期双方发言与相关旧片段，最多 5000 字' : '麦克风仅本机转写，开启后随题发送')
     : id ? '最近 8 题、上题参考回答与相关旧问题' : '开启后随题发送本场相关问答';

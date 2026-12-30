@@ -15,7 +15,7 @@ const { BusinessSession } = require('./business-session.cjs');
 const { createCampusConnection, loadCampusConnection } = require('./campus-connection.cjs');
 const { InterviewRecords, LOCAL_PROFILE } = require('./interview-records.cjs');
 const { LocalSession, interviewerSegment, followUpTarget } = require('./local-session.cjs');
-const { LocalMaterials, MATERIAL_EXTENSIONS } = require('./local-materials.cjs');
+const { LocalMaterials, MATERIAL_EXTENSIONS, folderFiles } = require('./local-materials.cjs');
 const { CloudAnswers } = require('./cloud-answers.cjs');
 const { analyze, analysisInput } = require('./interview-analysis.cjs');
 const { AsrProcess, SmartTurnProcess } = require('./asr-process.cjs');
@@ -74,6 +74,7 @@ function interviewProvider() {
 }
 
 function stopRequests() {
+  cloud?.resetNative();
   localAsr?.discardPreview();
   for (const controller of asrControllers) controller.abort();
   for (const controller of answerControllers.values()) controller.abort();
@@ -475,9 +476,14 @@ async function startStandalone() {
   });
   handle('conversation:reset', enabled => {
     if (enabled && !cloud.status().enabled) throw new Error('请先在设置中启用云端回答');
+    cloud.resetNative();
     return business.resetConversation(enabled);
   });
-  materials = new LocalMaterials(path.join(dataDirectory, 'materials.local.json'), () => business.clearTurns(),
+  const resetMaterials = () => {
+    cloud.resetNative();
+    business.clearTurns();
+  };
+  materials = new LocalMaterials(path.join(dataDirectory, 'materials.local.json'), resetMaterials,
     app.isPackaged ? path.join(process.resourcesPath, 'cmaps') : undefined);
   try { await materials.load(); }
   catch {
@@ -493,6 +499,24 @@ async function startStandalone() {
       });
       if (selected.canceled) return;
       return materials.importFiles(selected.filePaths);
+    });
+    handle('materials:folder', async () => {
+      const selected = await dialog.showOpenDialog(window, { title: '选择资料文件夹', properties: ['openDirectory'] });
+      if (selected.canceled) return;
+      const root = selected.filePaths[0];
+      const files = await folderFiles(root);
+      if (!files.length) throw new Error('文件夹中没有 PDF、DOCX 或 Markdown 文件');
+      const { response } = await dialog.showMessageBox(window, {
+        type: 'question', message: '导入此文件夹及子目录中的 ' + files.length + ' 份资料？',
+        detail: '将提取正文并替换同名本机副本，原文件保留。导入后请核对内容，开启资料后才会提供给回答模型。\n\n' +
+          files.slice(0, 10).map(file => path.relative(root, file)).join('\n') + (files.length > 10 ? '\n…' : ''),
+        buttons: ['取消', '导入'], defaultId: 0, cancelId: 0,
+      });
+      if (response === 1) return materials.importFiles(files, root);
+    });
+    handle('materials:prepare', ({ id, conversationId }) => {
+      if (!conversationId || conversationId !== business.conversationId) throw new Error('请先开启连续对话');
+      return cloud.prepareNative(materials.questionContext(id));
     });
     handle('materials:save', item => materials.add([item]));
     handle('materials:role', input => {
@@ -510,6 +534,8 @@ async function startStandalone() {
       const status = cloud.status();
       if (enabled && !status.enabled) throw new Error('请先在设置中启用云端回答');
       if (enabled && mode !== 'full' && status.provider !== 'codex') throw new Error('当前模型仅支持全文模式');
+      // Switching modes also ends a document-free native conversation.
+      if (!enabled && !materials.activeId) resetMaterials();
       return materials.enable(enabled, mode, status.provider === 'codex');
     });
   }
@@ -691,14 +717,26 @@ if (primaryInstance) app.whenReady().then(async () => {
     const speaker = standalone && business.speakers.get(id);
     if (speaker === 'candidate') throw new Error('候选人发言仅作对话上下文');
     const scope = standalone && input.materialsId === materials?.activeId ? input.conversationId : undefined;
-    if (speaker === 'interviewer') {
-      presentation.speaker = speaker;
+    if (speaker === 'interviewer') presentation.speaker = speaker;
+    if (standalone && input.nativeSession === true && !materials?.activeId && cloud.status().provider === 'codex') {
+      context.retrieval = 'native';
+    }
+    const native = context.retrieval === 'native';
+    if (native) {
+      if (scope && scope !== business.conversationId) throw new Error('对话上下文已变更，请重新提问');
+      context.continuous = Boolean(scope);
+      if (scope && speaker === 'interviewer') {
+        const end = business.dialogue.findIndex(entry => entry.id === id);
+        if (end === -1) context.continuous = false;
+        else Object.assign(context, { speech: business.dialogue, end });
+      }
+    } else if (speaker === 'interviewer') {
       context.dialogue = business.dialogueBefore(scope, id, cloud.status().provider === 'codex' ? question : undefined);
       if (!presentation.chinese && ['interview', 'concise'].includes(config.practice.answerSkill)) {
         context.followUp = followUpTarget(question, context.dialogue);
       }
     }
-    const turn = standalone && !speaker && business.beginTurn(scope, id, question);
+    const turn = standalone && !native && !speaker && business.beginTurn(scope, id, question);
     if (turn) context.history = turn.history;
     let answer = '', doneEvent, archived = false;
     const controller = new AbortController();

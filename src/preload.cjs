@@ -28,6 +28,8 @@ contextBridge.exposeInMainWorld('workbench', {
   resetConversation: enabled => ipcRenderer.invoke('conversation:reset', enabled),
   listMaterials: () => ipcRenderer.invoke('materials:list'),
   importMaterials: () => invokeLocal('materials:import'),
+  importFolder: () => invokeLocal('materials:folder'),
+  prepareMaterials: (id, conversationId) => invokeLocal('materials:prepare', { id, conversationId }),
   saveMaterial: item => invokeLocal('materials:save', item),
   changeRole: input => invokeLocal('materials:role', input),
   removeMaterial: name => ipcRenderer.invoke('materials:remove', name),

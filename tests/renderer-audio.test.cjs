@@ -1282,6 +1282,41 @@ test('本机自动提问在断句时记录资料选择，手动提问按点击�
   assert.deepEqual(requests.map(r => r.materialsId), ['current', 'current', undefined]);
 });
 
+test('原生会话需资料与连续对话同时开启才预读，清空后不显示旧结果，切换方式立即撤销', async () => {
+  const documents = [{ name: '简历', text: '项目' }];
+  const calls = [];
+  const { context, elements } = await workspace({
+    async listMaterials() { return { documents }; },
+    async enableMaterials(enabled) { return { documents, activeId: enabled ? 'selected' : undefined }; },
+    prepareMaterials(id, conversation) {
+      const pending = Promise.withResolvers();
+      calls.push({ id, conversation, pending });
+      return pending.promise;
+    },
+  }, true);
+  const run = code => vm.runInContext(code, context);
+  run("cloudEnabled = true; $('materials-mode').value='native'; window.MaterialsUI.setCloud(true, 'codex')");
+  await run('window.MaterialsUI.init()');
+  assert.equal(run('questionOptions().nativeSession'), true);
+  const enabled = elements.get('materials-enabled');
+  enabled.checked = true;
+  await enabled.onchange();
+  assert.equal(calls.length, 0);
+  run("renderConversation('one');renderConversation('one');renderConversation('two')");
+  assert.deepEqual(calls.map(c => [c.id, c.conversation]), [['selected', 'one'], ['selected', 'two']]);
+  const status = elements.get('materials-state');
+  calls[0].pending.resolve({ count: 1 });
+  await Promise.resolve();
+  assert.match(status.textContent, /正在预读/);
+  calls[1].pending.resolve({ count: 1 });
+  await Promise.resolve();
+  assert.match(status.textContent, /已读 1\/1/);
+  await run("$('materials-mode').value='smart'; $('materials-mode').onchange()");
+  assert.equal(run('questionOptions().nativeSession'), undefined);
+  assert.equal(enabled.checked, false);
+  assert.doesNotMatch(status.textContent, /已读/);
+});
+
 test('本机连续对话适用于手动和自动提问，清空后使用新上下文，换场自动关闭', async () => {
   const calls = [];
   let generation = 0, answer;

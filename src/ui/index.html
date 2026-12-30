@@ -226,12 +226,13 @@
         <section class="kb-settings">
           <label id="materials-mode-field" hidden>使用方式
             <select id="materials-mode">
-              <option value="smart">智能检索 · 本机先查（推荐）</option>
+              <option value="native">Codex 原生会话（推荐）</option>
+              <option value="smart">智能检索 · 本机先查</option>
               <option value="full">全文上下文</option>
               <option value="tool">Codex 自主检索</option>
             </select>
           </label>
-          <label><input type="checkbox" id="materials-enabled" disabled aria-describedby="materials-note">随题发送资料</label>
+          <label><input type="checkbox" id="materials-enabled" disabled aria-describedby="materials-note">启用面试资料</label>
           <span id="materials-state" role="status"></span>
           <p id="materials-note"></p>
         </section>
@@ -240,10 +241,11 @@
             <h2 id="materials-title">本机资料</h2>
             <button class="button secondary" id="materials-profile" type="button" hidden>AI 整理资料</button>
             <button class="button secondary" id="materials-paste" type="button">新建或粘贴</button>
+            <button class="button secondary" id="materials-folder" type="button">导入文件夹</button>
             <button class="button primary" id="materials-import" type="button">导入文件</button>
           </div>
           <p class="description">支持多选 PDF、Word（.docx）和 UTF-8 Markdown。每个文件最多 32 MiB，正文合计最多 1 MiB。</p>
-          <p class="description">提取 PDF 文字层、Word 正文和表格，扫描件请先做 OCR。同名资料会替换本机副本，修改后需重新开启随题发送。</p>
+          <p class="description">提取 PDF 文字层、Word 正文和表格，扫描件请先做 OCR。文件夹导入包含子目录，不会自动同步。同名资料会替换本机副本，修改后需重新启用。</p>
           <p id="materials-message" role="status"></p>
           <p id="materials-empty">还没有资料。点击“新建或粘贴”，写下你在一个项目里做过的事。</p>
           <ul class="kb-list" id="materials-list" aria-label="本机资料"></ul>

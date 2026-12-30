@@ -3,6 +3,7 @@ const path = require('node:path');
 const { saveConfig } = require('./core.cjs');
 const { readSseData } = require('./server-answers.cjs');
 const { CodexAnswers } = require('./codex-answers.cjs');
+const { NativeInterview } = require('./native-interview.cjs');
 const { buildSearch, excerptForQuestion, lookupTerms, recentTopic } = require('./material-search.cjs');
 
 const { randomUUID } = require('node:crypto');
@@ -186,14 +187,55 @@ class CloudAnswers {
     if (Object.keys(saved).length) await saveConfig(this.file, saved);
     else await fs.rm(this.file, { force: true });
     this.profiles = profiles;
+    if (this.profile !== profile) this.resetNative();
     this.profile = profile;
     if (profile?.provider !== 'codex') this.codex.close();
     return this.status();
   }
 
-  async answer({ systemPrompt, styleName, materials = [], history = [], dialogue, followUp, retrieval, lookup, roleContext }, question, onEvent, signal) {
+  resetNative() {
+    this.native?.close();
+    this.native = undefined;
+  }
+
+  async prepareNative(context) {
+    if (this.profile?.provider !== 'codex' || context.retrieval !== 'native') throw new Error('请先启用 Codex 原生会话资料');
+    const thread = this.native ??= new NativeInterview(this.codex, this.profile, context);
+    try {
+      await thread.prepare();
+      return { count: thread.readNames.size };
+    } catch (error) {
+      if (this.native === thread) this.resetNative();
+      throw error;
+    }
+  }
+
+  async answerNative(context, question, onEvent, signal) {
+    if (this.profile.provider !== 'codex') throw new Error('原生会话仅支持本机 Codex');
+    // A late manual replay must not see speech that followed the question.
+    const share = context.continuous && (context.end == null || context.end >= (this.native?.cursor ?? 0));
+    const thread = share ? (this.native ??= new NativeInterview(this.codex, this.profile, context))
+      : new NativeInterview(this.codex, this.profile, context);
+    if (thread.answering) throw new Error('本场 Codex 正在回答，请稍后再试');
+    thread.answering = true;
+    try {
+      onEvent({ type: 'start', model: this.profile.model, styleName: context.styleName, retrieval: 'native',
+        roleName: context.roleContext?.name, dialogueCount: context.end });
+      await thread.answer(context, question, onEvent, signal);
+    } catch (error) {
+      if (this.native === thread) this.resetNative();
+      throw error;
+    } finally {
+      thread.answering = false;
+      if (!share) thread.close();
+    }
+  }
+
+  async answer(context, question, onEvent, signal) {
     if (!this.profile) throw new Error('请先在设置中启用云端回答');
     signal.throwIfAborted();
+    if (context.retrieval === 'native') return this.answerNative(context, question, onEvent, signal);
+    let { systemPrompt, styleName, materials = [], history = [], dialogue, followUp, retrieval, lookup, roleContext } = context;
     const { baseUrl, apiKey, model, preset, headers, extraBody } = this.profile;
     const role = this.profile.provider === 'codex' ? roleContext : undefined;
     const previous = dialogue?.length ? recentTopic(dialogue) : history.at(-1)?.question;
