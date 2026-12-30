@@ -713,6 +713,22 @@ test('资料整理按用户选择发送，长文分批并汇总，取消后不�
   assert.ok(prompts.length <= 4);
 });
 
+test('个人版列表优先显示面试官的原话摘要和复盘状态，不加载整场内容', async t => {
+  const records = new InterviewRecords(await temporary(t));
+  await records.begin(LOCAL_PROFILE, { interview_session_id: 'first', started_at: 0 });
+  await records.updateQuestion(LOCAL_PROFILE, 'first', { id: 'q', text: '旧记录' });
+  await records.begin(LOCAL_PROFILE, { interview_session_id: 'second', started_at: 100 });
+  await records.updateQuestion(LOCAL_PROFILE, 'second', { id: 'a', transcript: '你好', presentation: { speaker: 'candidate' } });
+  await records.updateQuestion(LOCAL_PROFILE, 'second', { id: 'b', transcript: '问'.repeat(60), text: '编辑后的问题',
+    presentation: { speaker: 'interviewer' }, answer: '模型的回答' });
+  await records.finish(LOCAL_PROFILE, { interview_session_id: 'second', ended_at: '2026-12-30T00:00:00Z' });
+  await records.saveReview('second', '本场复盘内容');
+  const { entries } = await records.list(LOCAL_PROFILE);
+  assert.deepEqual(entries.map(e => [e.preview, e.hasReview, e.questionCount]), [['问'.repeat(48), true, 2], ['旧记录', false, 1]]);
+  assert.equal(entries[0].questions, undefined);
+  assert.equal(entries[0].review, undefined);
+});
+
 test('复盘仅使用已结束场次的双路转写，独立保存、重开、导出，删除时一起移除', async t => {
   const root = await temporary(t);
   const records = new InterviewRecords(root);

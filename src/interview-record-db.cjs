@@ -118,11 +118,20 @@ class InterviewRecordDatabase {
       audio?.path ?? null, audio?.recordedAt ?? null, audio?.bytes ?? null, interviewId).changes !== 0;
   }
 
-  list() {
+  list(local = false) {
+    // Personal history shows a short opening line without loading every full interview.
+    const summary = local ? `,
+      (SELECT substr(coalesce(nullif(trim(transcript), ''), nullif(trim(question), '')), 1, 48)
+       FROM questions WHERE interview_id = i.id AND (trim(transcript) <> '' OR trim(question) <> '')
+       ORDER BY (json_extract(presentation, '$.speaker') IS 'interviewer') DESC, row_id LIMIT 1) AS preview,
+      EXISTS(SELECT 1 FROM reviews WHERE interview_id = i.id) AS reviewed` : '';
     return this.db.prepare(`
-      SELECT i.*, (SELECT count(*) FROM questions WHERE interview_id = i.id) AS question_count
+      SELECT i.*, (SELECT count(*) FROM questions WHERE interview_id = i.id) AS question_count ${summary}
       FROM interviews i ORDER BY started_at DESC, rowid DESC
-    `).all().map(row => ({ ...interviewView(row), questionCount: row.question_count }));
+    `).all().map(row => ({
+      ...interviewView(row), questionCount: row.question_count,
+      ...(local && { preview: row.preview, hasReview: Boolean(row.reviewed) }),
+    }));
   }
 
   get(id) {

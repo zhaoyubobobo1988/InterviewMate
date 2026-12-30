@@ -197,7 +197,7 @@ class InterviewRecords {
         if (!entry.isFile() || (entry.name !== DATABASE && !AUDIO_FILE.test(entry.name))) continue;
         storageBytes += (await fileInfo(path.join(folder, entry.name)))?.size ?? 0;
       }
-      return { entries: db.list(), storageBytes, warning: this.prepared.get(folder) };
+      return { entries: db.list(account === LOCAL_PROFILE), storageBytes, warning: this.prepared.get(folder) };
     });
   }
 

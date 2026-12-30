@@ -35,7 +35,7 @@ const dataDirectory = standalone ? path.join(workspaceData, 'standalone') : demo
 const configFile = path.join(dataDirectory, 'config.local.json');
 const SERVICE_REQUIRED = '请检查校内服务地址和转写模型配置';
 const assets = new Set([
-  'index.html', 'styles.css', 'artwork.css', 'renderer.js', 'audio.js', 'pcm-worklet.js', 'knowledge.js', 'materials.js', 'analysis.js',
+  'index.html', 'styles.css', 'artwork.css', 'renderer.js', 'audio.js', 'pcm-worklet.js', 'knowledge.js', 'materials.js', 'analysis.js', 'local-history.js',
   'mucha-login-background.jpg', 'mucha-season-wordmarks.png', 'interviewmate-local-mark.svg',
   'fonts/Aubrey-Regular.ttf',
   'art/mucha-20950262.webp',

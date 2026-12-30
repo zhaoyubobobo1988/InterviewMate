@@ -11,6 +11,7 @@
   <script src="knowledge.js" defer></script>
   <script src="materials.js" defer></script>
   <script src="analysis.js" defer></script>
+  <script src="local-history.js" defer></script>
   <script src="renderer.js" defer></script>
 </head>
 <body>
@@ -403,19 +404,40 @@
       <header class="page-header"><h1>面试记录</h1><span id="history-space" class="field-note" hidden></span></header>
       <p id="history-status" role="status"></p>
       <div class="history-layout">
+        <div id="history-empty" class="history-blank" hidden>
+          <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>
+          <h2>暂无面试记录</h2>
+          <p>结束面试后，就能在这里回看对话和录音。</p>
+        </div>
         <nav id="history-list" class="history-tree scroll-area" aria-label="面试场次" hidden></nav>
+        <p id="history-loading" role="status" hidden></p>
         <section id="history-detail" class="settings-section history-detail scroll-area" aria-labelledby="history-title" hidden>
           <div class="history-toolbar">
             <div>
-              <h2 id="history-title"></h2>
+              <h2 id="history-title" dir="auto"></h2>
+              <p id="history-meta" hidden></p>
               <p class="history-id">场次 ID <code id="history-session-id"></code></p>
             </div>
             <div class="history-actions">
               <button id="history-dialogue" type="button" class="button primary" title="仅含面试官和我的转写，不含 AI 回答、复盘和录音" hidden>导出问答 MD</button>
-              <button id="history-review" type="button" class="button secondary" hidden>智能复盘</button>
               <button id="history-export" type="button" class="button secondary">导出 ZIP</button>
               <button id="history-remove" type="button" class="button quiet">删除记录</button>
             </div>
+          </div>
+          <div id="history-tabs" role="tablist" aria-label="场次详情" hidden>
+            <button id="history-talk-tab" type="button" role="tab" aria-selected="true" aria-controls="history-timeline">现场对话</button>
+            <button id="history-review-tab" type="button" role="tab" aria-selected="false" aria-controls="history-report" tabindex="-1">智能复盘</button>
+          </div>
+          <div id="history-timeline" class="scroll-area" role="tabpanel" aria-labelledby="history-talk-tab" tabindex="0" hidden>
+            <p id="history-hint" hidden></p>
+            <div id="history-turns"></div>
+          </div>
+          <div id="history-report" class="scroll-area" role="tabpanel" aria-labelledby="history-review-tab" tabindex="0" hidden>
+            <div class="history-report-head">
+              <div><h3 id="history-report-title"></h3><p id="history-report-note"></p></div>
+              <button id="history-review" type="button" class="button primary" hidden>生成复盘</button>
+            </div>
+            <div id="history-report-text" class="answer-body"></div>
           </div>
           <div class="history-review">
             <h3 id="history-question" dir="auto"></h3>

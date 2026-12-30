@@ -92,7 +92,7 @@
       display(text);
       if (record) {
         record.review = text;
-        $('history-review').textContent = '查看复盘';
+        window.LocalHistory.showReview(record);
         state.textContent = '已保存到本场记录';
         start.textContent = '重新生成并替换';
       } else {

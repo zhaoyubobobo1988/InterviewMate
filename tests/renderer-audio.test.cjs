@@ -47,6 +47,7 @@ async function workspace(workbench = {}, standalone = false) {
   vm.createContext(context);
   vm.runInContext(await fs.readFile(path.join(__dirname, '../src/ui/knowledge.js'), 'utf8'), context);
   vm.runInContext(await fs.readFile(path.join(__dirname, '../src/ui/materials.js'), 'utf8'), context);
+  vm.runInContext(await fs.readFile(path.join(__dirname, '../src/ui/local-history.js'), 'utf8'), context);
   vm.runInContext(await fs.readFile(path.join(__dirname, '../src/ui/audio.js'), 'utf8'), context);
   // 使用真实收集/停止逻辑，只替换测试环境没有的硬件音源。
   context.window.AudioCapture = class extends context.window.AudioCapture { async start() {} };
@@ -1025,6 +1026,83 @@ test('本场看板面试中隐藏历史，暂停不清空，结束后按场导�
   assert.equal(run('segmentCount + answerCards.size'), 0);
   assert.equal(elements.get('segments').firstElementChild, elements.get('transcript-empty'));
   assert.equal(elements.get('answers').firstElementChild, elements.get('answer-empty'));
+});
+
+test('个人版按场展示原话，折叠 AI 提示，复盘引用可以回到对应片段', async () => {
+  const entry = { id: 'demo', startedAt: 0, endedAt: 1, elapsedSeconds: 60, questionCount: 3,
+    preview: '如何验证？具体怎么做？', hasReview: true };
+  const record = { ...entry, review: '核对 **[片段2]** 和 [片段99]', questions: [
+    { id: 'a', transcript: '如何验证？', text: '整理后的提问', answer: '参考建议', presentation: { speaker: 'interviewer' } },
+    { id: 'b', transcript: '我实际说的内容', text: '修改过的内容', hasAudio: true, presentation: { speaker: 'candidate' } },
+    { id: 'c', text: '第三个片段' },
+  ] };
+  let saved;
+  const { context, elements } = await workspace({
+    async listInterviewRecords() { return { entries: [entry], storageBytes: 120 }; },
+    async getInterviewRecord(id) { assert.equal(id, entry.id); return record; },
+    async saveInterviewAudio(id, question) { saved = [id, question]; },
+  }, true);
+  await vm.runInContext('openInterviewHistory()', context);
+  assert.equal(elements.get('history-list').firstElementChild.attributes['aria-current'], 'true');
+  assert.equal(elements.get('history-title').textContent, '如何验证？');
+  assert.match(elements.get('history-meta').textContent, /1 分钟 · 3 段/);
+  const [asked, spoken, unknown] = elements.get('history-turns').children;
+  assert.equal(asked.children[1].textContent, '如何验证？');
+  assert.equal(spoken.children[1].textContent, '我实际说的内容');
+  assert.equal(unknown.dataset.speaker, 'unknown');
+  assert.equal(elements.get('history-hint').hidden, false);
+  const fold = asked.children[2];
+  assert.equal(fold.tagName, 'details');
+  assert.equal(fold.children[1].textContent, '提问内容 · 整理后的提问');
+  fold.open = true;
+  fold.ontoggle();
+  assert.equal(fold.children[2].firstElementChild.firstElementChild, '参考建议');
+  await spoken.firstElementChild.children.at(-1).children[1].onclick();
+  assert.deepEqual(saved, ['demo', 'b']);
+  elements.get('history-review-tab').onclick();
+  assert.equal(elements.get('history-timeline').hidden, true);
+  const paragraph = elements.get('history-report-text').firstElementChild;
+  const ref = paragraph.children[1].children[1];
+  assert.equal(ref.textContent, '[片段2]');
+  assert.match(paragraph.children.at(-1), /\[片段99\]/);
+  let focused = false;
+  spoken.scrollIntoView = () => { focused = true; };
+  ref.onclick();
+  assert.equal(focused, true);
+  assert.equal(elements.get('history-report').hidden, true);
+  assert.equal(elements.get('history-talk-tab').attributes['aria-selected'], 'true');
+});
+
+test('个人版切换场次会丢弃迟到的录音和详情，旧场次及空列表不显示上场问答', async () => {
+  let entries = ['recent', 'pending', 'old'].map(id => ({ id, startedAt: 0, endedAt: 1, questionCount: 1 }));
+  let resolveAudio, resolveRead;
+  const { context, elements } = await workspace({
+    async listInterviewRecords() { return { entries, storageBytes: 12 }; },
+    async getInterviewRecord(id) {
+      if (id === 'pending') return new Promise(resolve => { resolveRead = resolve; });
+      return { id, endedAt: 1, questions: [{ id: 'q', hasAudio: true, text: id,
+        presentation: id === 'old' ? undefined : { speaker: 'interviewer' } }] };
+    },
+    async getInterviewAudio() { return new Promise(resolve => { resolveAudio = resolve; }); },
+    async removeInterviewRecord(id) { assert.equal(id, 'old'); entries = []; return true; },
+  }, true);
+  await vm.runInContext('openInterviewHistory()', context);
+  const [, pending, old] = elements.get('history-list').children;
+  const audio = elements.get('history-turns').firstElementChild.firstElementChild.children.at(-1).firstElementChild.onclick();
+  const read = pending.onclick();
+  await old.onclick();
+  resolveRead({ id: 'pending', questions: [] });
+  resolveAudio(new Uint8Array(120));
+  await Promise.all([audio, read]);
+  assert.equal(elements.get('history-audio').hidden, true);
+  assert.equal(elements.get('history-turns').firstElementChild.children[1].textContent, 'old');
+  assert.equal(elements.get('history-dialogue').hidden, true);
+  assert.equal(elements.get('history-review').hidden, true);
+  assert.match(elements.get('history-hint').textContent, /完整备份/);
+  await elements.get('history-remove').onclick();
+  assert.equal(elements.get('history-turns').children.length, 0);
+  assert.equal(elements.get('history-empty').hidden, false);
+  assert.equal(elements.get('history-detail').hidden, true);
 });
 
 test('面试记录按场次折叠，选题切换详情，忽略已收起场次迟到的读取结果', async () => {
