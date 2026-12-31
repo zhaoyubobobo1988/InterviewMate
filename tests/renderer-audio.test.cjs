@@ -1557,3 +1557,36 @@ test('结束面试时停止采集，不把尚未提交的尾段送去转写', as
   assert.equal(transcriptions, 0);
   assert.equal(elements.get('capture-state').textContent, '已停止');
 });
+
+test('持久会话第一次点击智能复盘才发起，追问按场追加，切换页面不重复生成', async () => {
+  const entry = { id: 'scene', startedAt: 0, endedAt: 1, questionCount: 2 };
+  const record = { ...entry, chat: [], questions: [
+    { transcript: '题目', presentation: { speaker: 'interviewer' } },
+    { transcript: '实际发言', presentation: { speaker: 'candidate' } },
+  ] };
+  const requests = [];
+  const { elements, context } = await workspace({
+    async listInterviewRecords() { return { entries: [entry], storageBytes: 10 }; },
+    async getInterviewRecord() { return record; },
+    async analyze(input) {
+      requests.push(input);
+      return input.kind === 'review' ? '首次复盘[片段2]' : '具体建议';
+    },
+  }, true);
+  await vm.runInContext('cloudState = {persistent: true}; openInterviewHistory()', context);
+  assert.equal(requests.length, 0);
+  const click = () => elements.get('history-review-tab').onclick();
+  await Promise.all([click(), click()]);
+  assert.equal(record.review, '首次复盘[片段2]');
+  assert.equal(elements.get('history-composer').hidden, false);
+  elements.get('history-input').value = '继续说';
+  await elements.get('history-composer').onsubmit({ preventDefault() {} });
+  assert.equal(record.chat[0].answer, '具体建议');
+  elements.get('history-talk-tab').onclick();
+  assert.equal(elements.get('history-composer').hidden, true);
+  await click();
+  assert.equal(requests.length, 2);
+  assert.deepEqual(JSON.parse(JSON.stringify(requests)), [
+    { kind: 'review', id: 'scene' }, { kind: 'followUp', id: 'scene', text: '继续说' },
+  ]);
+});

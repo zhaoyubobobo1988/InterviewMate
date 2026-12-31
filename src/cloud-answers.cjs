@@ -4,6 +4,7 @@ const { saveConfig } = require('./core.cjs');
 const { readSseData } = require('./server-answers.cjs');
 const { CodexAnswers } = require('./codex-answers.cjs');
 const { NativeInterview } = require('./native-interview.cjs');
+const { interviewCodex } = require('./interview-codex.cjs');
 const { buildSearch, excerptForQuestion, lookupTerms, recentTopic } = require('./material-search.cjs');
 
 const { randomUUID } = require('node:crypto');
@@ -106,14 +107,18 @@ class CloudAnswers {
     this.file = file;
     this.storage = storage;
     this.request = request;
-    this.codex = codex;
+    this.localCodex = codex;
+    this.interviewCodex = interviewCodex(path.dirname(file));
     this.profiles = [];
   }
 
+  get codex() { return this.profile?.persistent ? this.interviewCodex : this.localCodex; }
+
   status() {
     if (this.profile?.provider === 'codex') {
-      const { model, effort } = this.profile;
-      return { enabled: true, provider: 'codex', service: '本机 Codex', model, remembered: false, ...(effort && { effort }) };
+      const { model, effort, persistent } = this.profile;
+      return { enabled: true, provider: 'codex', service: persistent ? '面试专用 Codex' : '本机 Codex', model,
+        remembered: false, ...(effort && { effort }), ...(persistent && { persistent: true }) };
     }
     const p = this.profile;
     return {
@@ -150,21 +155,31 @@ class CloudAnswers {
       }
     }
     if (config.provider === 'codex' && typeof config.model === 'string' && config.model) {
-      this.profile = { provider: 'codex', model: config.model, ...(typeof config.effort === 'string' && { effort: config.effort }) };
+      this.profile = { provider: 'codex', model: config.model, ...(config.persistent === true && { persistent: true }), ...(typeof config.effort === 'string' && { effort: config.effort }) };
     } else if (!config.encrypted) throw new Error('回答配置格式有误');
   }
 
-  async configure(input) {
+  async configure(input, openBrowser) {
     let profile = this.profile;
     let profiles = this.profiles;
     if (input === null) {
       profile = undefined;
     } else if (input.provider === 'codex') {
-      const selection = input.useLocalConfig === true ? await this.codex.readLocalConfig()
-        : { model: input.model, ...(input.effort && { effort: input.effort }) };
-      const { models } = await this.codex.select(selection.model, selection.effort);
+      const persistent = input.persistent === true;
+      const codex = persistent ? this.interviewCodex : this.localCodex;
+      let selection;
+      if (persistent && input.signIn === true) {
+        const connection = await codex.connection();
+        await connection.signIn(openBrowser);
+        await connection.owner();
+        const available = await codex.listModels();
+        const chosen = available.find(item => item.model === this.profile?.model) ?? available.find(item => item.isDefault) ?? available[0];
+        selection = { model: chosen.model, ...(chosen.efforts.includes('low') && { effort: 'low' }) };
+      } else if (input.useLocalConfig === true && !persistent) selection = await codex.readLocalConfig();
+      else selection = { model: input.model, ...(input.effort && { effort: input.effort }) };
+      const { models } = await codex.select(selection.model, selection.effort);
       this.codexModels = models;
-      profile = { provider: 'codex', ...selection };
+      profile = { provider: 'codex', ...selection, ...(persistent && { persistent: true }) };
     } else if (input.removeId) {
       profiles = profiles.filter(item => item.id !== input.removeId);
       if (profile?.id === input.removeId) profile = undefined;
@@ -184,23 +199,47 @@ class CloudAnswers {
       const encrypted = await this.storage.encryptStringAsync(JSON.stringify(data));
       saved.encrypted = encrypted.toString('base64');
     }
+    const previous = this.codex;
+    if (this.profile !== profile) await this.resetNative();
     if (Object.keys(saved).length) await saveConfig(this.file, saved);
     else await fs.rm(this.file, { force: true });
     this.profiles = profiles;
-    if (this.profile !== profile) this.resetNative();
     this.profile = profile;
-    if (profile?.provider !== 'codex') this.codex.close();
+    if (profile?.provider !== 'codex' || this.codex !== previous) previous.close();
     return this.status();
   }
 
   resetNative() {
-    this.native?.close();
+    const thread = this.native;
     this.native = undefined;
+    if (thread) {
+      this.retiring = thread.close(true).finally(() => { this.retiring = undefined; });
+      this.retiring.catch(error => this.onThreadError?.(error));
+    }
+    return this.retiring;
+  }
+
+  async beginScene(id, context) {
+    this.scene = id;
+    if (this.native) await this.native.attach(id);
+    else if (this.profile?.persistent && context?.retrieval === 'native') await this.prepareNative(context);
+  }
+
+  async finishScene(dialogue) {
+    const thread = this.native;
+    this.native = this.scene = undefined;
+    if (thread) await thread.finish(dialogue);
+  }
+
+  async sharedNative(context) {
+    if (this.retiring) await this.retiring;
+    const records = this.profile.persistent ? this.records : undefined;
+    return this.native ??= new NativeInterview(this.codex, this.profile, context, records, this.scene);
   }
 
   async prepareNative(context) {
     if (this.profile?.provider !== 'codex' || context.retrieval !== 'native') throw new Error('请先启用 Codex 原生会话资料');
-    const thread = this.native ??= new NativeInterview(this.codex, this.profile, context);
+    const thread = await this.sharedNative(context);
     try {
       await thread.prepare();
       return { count: thread.readNames.size };
@@ -214,7 +253,7 @@ class CloudAnswers {
     if (this.profile.provider !== 'codex') throw new Error('原生会话仅支持本机 Codex');
     // A late manual replay must not see speech that followed the question.
     const share = context.continuous && (context.end == null || context.end >= (this.native?.cursor ?? 0));
-    const thread = share ? (this.native ??= new NativeInterview(this.codex, this.profile, context))
+    const thread = share ? await this.sharedNative(context)
       : new NativeInterview(this.codex, this.profile, context);
     if (thread.answering) throw new Error('本场 Codex 正在回答，请稍后再试');
     thread.answering = true;
@@ -223,7 +262,7 @@ class CloudAnswers {
         roleName: context.roleContext?.name, dialogueCount: context.end });
       await thread.answer(context, question, onEvent, signal);
     } catch (error) {
-      if (this.native === thread) this.resetNative();
+      if (this.native === thread && !(thread.records && thread.binding)) this.resetNative();
       throw error;
     } finally {
       thread.answering = false;

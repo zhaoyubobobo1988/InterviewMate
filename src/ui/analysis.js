@@ -57,7 +57,8 @@
   }
 
   $('materials-profile').onclick = () => open();
-  $('history-review').onclick = () => open(historyRecord);
+  $('history-review').onmousedown = event => event.preventDefault();
+  $('history-review').onclick = () => historyRecord.chat ? window.LocalHistory.reviewAction() : open(historyRecord);
   $('analysis-remember').onmousedown = event => event.preventDefault();
   $('analysis-remember').onclick = () => {
     const selection = window.getSelection();
@@ -75,6 +76,7 @@
     window.MaterialsUI.newProfile(result);
   };
   api.onAnalysis(event => {
+    if (event.scene) return window.LocalHistory.progress(event);
     if (!running || cancelled) return;
     if (event.step) state.textContent = event.step < event.total ? '分批整理中 · ' + event.step + '/' + event.total
       : event.total > 1 ? '正在汇总…' : '正在生成…';

@@ -34,6 +34,10 @@
     return session;
   }
 
+  const composer = $('history-composer'), input = $('history-input'), chat = $('history-chat');
+  const status = $('history-chat-state'), action = $('history-review');
+  let pending;
+
   function selectTab(review) {
     if (review) clearHistoryAudio();
     talkTab.setAttribute('aria-selected', String(!review));
@@ -42,9 +46,14 @@
     reviewTab.tabIndex = review ? 0 : -1;
     timeline.hidden = review;
     report.hidden = !review;
+    composer.hidden = !(review && historyRecord?.chat && historyRecord.review && cloudState?.persistent);
+    if (review && historyRecord?.chat?.length) report.scrollTop = report.scrollHeight;
   }
   talkTab.onclick = () => selectTab(false);
-  reviewTab.onclick = () => selectTab(true);
+  reviewTab.onclick = () => {
+    selectTab(true);
+    if (historyRecord?.chat && !historyRecord.review && !action.hidden) return ask(historyRecord);
+  };
   $('history-tabs').onkeydown = event => {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
@@ -72,12 +81,93 @@
     node.append(text.slice(offset));
   }
 
+  function appendChat(question, answer) {
+    const reply = element('div', 'answer-body review-reply');
+    chat.append(element('p', 'review-prompt', question), reply);
+    if (answer) renderAnswerText(reply, answer, undefined, appendReferences);
+    return reply;
+  }
+
+  function progress({ scene, delta }) {
+    if (!pending || pending.id !== scene || historyRecord?.id !== scene) return;
+    const follow = report.scrollHeight - report.scrollTop - report.clientHeight < 88;
+    pending.text += delta;
+    renderAnswerText(pending.output, pending.text, undefined, appendReferences);
+    if (follow) report.scrollTop = report.scrollHeight;
+  }
+
+  async function ask(record, question) {
+    if (pending) {
+      if (pending.id !== record.id) toast('另一场面试正在复盘，请完成或停止后再试');
+      return;
+    }
+    const id = record.id;
+    const output = question ? appendChat(question) : $('history-report-text');
+    pending = { id, output, question, text: '' };
+    input.disabled = true;
+    if (question) input.value = '';
+    action.textContent = '停止';
+    $('history-send').disabled = true;
+    status.textContent = question ? '正在回答…' : '正在恢复本场会话并复盘…';
+    status.hidden = false;
+    report.scrollTop = report.scrollHeight;
+    let errorText;
+    try {
+      const text = await window.workbench.analyze(question ? { kind: 'followUp', id, text: question } : { kind: 'review', id });
+      if (historyRecord?.id !== id) return;
+      if (question) historyRecord.chat.push({ question, answer: text });
+      else historyRecord.review = text;
+    } catch (error) {
+      errorText = error.message;
+      if (question && historyRecord?.id === id) input.value = question;
+    } finally {
+      pending = undefined;
+      input.disabled = $('history-send').disabled = false;
+      if (historyRecord?.id === id) {
+        showReview(historyRecord);
+        composer.hidden = report.hidden || !historyRecord.review || !cloudState?.persistent;
+        status.hidden = !errorText;
+        status.textContent = errorText || '';
+        if (question || errorText) report.scrollTop = report.scrollHeight;
+        if (question && !composer.hidden) input.focus();
+      }
+    }
+  }
+
+  composer.onsubmit = event => {
+    event.preventDefault();
+    const text = input.value.trim();
+    if (text && !pending && !composer.hidden) return ask(historyRecord, text);
+  };
+  input.onkeydown = event => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      composer.requestSubmit();
+    }
+  };
+  function reviewAction() {
+    if (pending?.id === historyRecord.id) return window.workbench.stopAnalysis().catch(error => toast(error.message));
+    if (!historyRecord.review) return ask(historyRecord);
+    const selection = window.getSelection();
+    const chosen = report.contains(selection.anchorNode) && report.contains(selection.focusNode) ? selection.toString().trim() : '';
+    const advice = chosen || historyRecord.review.match(/【下次提醒】[\s*：:]*([^\r\n]+)/u)?.[1].trim();
+    if (!advice || advice.length > 400) return toast('请先选中 400 字以内的复盘建议');
+    window.MaterialsUI.addReview(advice);
+  }
+
   function showReview(record) {
     const roles = new Set(record.questions.filter(q => q.transcript?.trim()).map(q => q.presentation?.speaker));
     const complete = record.endedAt && roles.has('candidate') && roles.has('interviewer');
-    const action = $('history-review');
-    action.hidden = !complete;
-    action.textContent = record.review ? '带入提醒或重新生成' : '生成复盘';
+    chat.replaceChildren();
+    status.hidden = true;
+    if (record.chat) {
+      action.hidden = !complete || !cloudState?.persistent;
+      action.textContent = pending?.id === record.id ? '停止' : record.review ? '带入岗位提醒' : '生成复盘';
+      for (const item of record.chat) appendChat(item.question, item.answer);
+    } else {
+      action.hidden = !complete;
+      action.textContent = record.review ? '带入提醒或重新生成' : '生成复盘';
+    }
     const output = $('history-report-text');
     const note = $('history-report-note');
     if (record.review) {
@@ -92,6 +182,12 @@
       note.textContent = !record.endedAt ? '这场面试尚未结束。' : !complete
         ? '需要面试官和我的两路文字转写。这场记录缺少其中一方或双方的发言，无法核对实际回答。'
         : '逐题分析实际回答、遗漏要点和改进建议。确认后只发送本场双方转写，不含录音或 AI 参考回答。';
+    }
+    if (record.chat && complete) {
+      $('history-report-title').textContent = record.review ? '本场复盘' : '复盘这场面试';
+      note.textContent = !cloudState?.persistent ? '在设置中启用面试专用 Codex 后，可继续原会话。'
+        : record.review ? '点击片段编号核对原话，或在下方继续追问。'
+        : '使用原会话分析双方转写，现场 AI 示范不计入你的回答。';
     }
     report.scrollTop = 0;
   }
@@ -151,6 +247,7 @@
 
   function show(session, record) {
     const { questions } = record;
+    input.value = '';
     $('history-title').textContent = session.title;
     $('history-title').title = session.title;
     const state = record.endedAt ? '已结束' : '未结束';
@@ -165,8 +262,12 @@
     questions.forEach((q, index) => turns.append(turn(record, q, index)));
     if (!questions.length) turns.append(element('p', 'history-no-turns', '这场面试没有记录到发言。'));
     showReview(record);
+    if (pending?.id === record.id) {
+      pending.output = pending.question ? appendChat(pending.question, pending.text) : $('history-report-text');
+      if (!pending.question) renderAnswerText(pending.output, pending.text, undefined, appendReferences);
+    }
     selectTab(false);
   }
 
-  window.LocalHistory = { createSession, show, showReview };
+  window.LocalHistory = { createSession, show, showReview, progress, reviewAction };
 })();

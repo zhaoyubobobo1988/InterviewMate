@@ -603,6 +603,28 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent); }
 .history-report-head > div { flex: 1 1 210px; }
 #history-report-note { color: var(--muted); font-size: 12px; line-height: 1.8; margin: 4px 0 0; }
 #history-report-text { margin-top: 20px; font-size: 14px; }
+.session-access {
+  display: flex; align-items: center; gap: 16px; background: #f6f1e9; padding: 14px 16px;
+  border-radius: 9px; font-size: 14px; color: #493728;
+}
+.session-access .button { flex-shrink: 0; }
+.session-access .field-note { margin: 5px 0 0; }
+#history-composer {
+  display: flex; align-items: flex-end; gap: 12px; margin: 0 var(--inset) 18px;
+  border: 1px solid #ddcec1; padding: 10px 12px; border-radius: 14px; background: #fffefa;
+}
+#history-composer:focus-within { border-color: var(--accent); }
+#history-input {
+  flex: 1; min-width: 0; padding: 5px; line-height: 1.6; resize: none;
+  min-height: 48px; border: 0; outline: none; background: transparent; font: inherit;
+}
+#history-chat-state { color: var(--muted); font-size: 13px; line-height: 1.75; }
+.review-prompt {
+  width: fit-content; max-width: 85%; padding: 12px 16px; margin: 24px 0 16px auto;
+  white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; border-radius: 16px 16px 3px 16px;
+  background: #f3e9df; color: #4a382a; font-size: 14px;
+}
+.review-reply { margin-bottom: 18px; font-size: 14px; }
 #history-report-text h4 { margin: 22px 0 10px; font-size: 17px; }
 .history-reference {
   font: inherit; font-size: .9em; color: #954423; background: none; border: none; border-radius: 3px; padding: 1px 3px;

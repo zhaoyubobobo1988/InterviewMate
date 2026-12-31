@@ -1,4 +1,5 @@
 const fs = require('node:fs');
+const { createHash } = require('node:crypto');
 const path = require('node:path');
 const readline = require('node:readline');
 const { execFile, spawn } = require('node:child_process');
@@ -85,6 +86,7 @@ class CodexConnection {
   close(error = new Error(DISCONNECTED)) {
     if (this.closed) return;
     this.closed = true;
+    this.login?.reject(error);
     for (const entry of [...this.pending.values(), ...this.turns.values()]) entry.reject(error);
     this.pending.clear();
     this.turns.clear();
@@ -117,6 +119,11 @@ class CodexConnection {
       const entry = this.pending.get(id);
       if (error) entry?.reject(codexError(error.data?.codexErrorInfo ?? error.code, 'Codex 请求失败（' + entry.method + '），请检查登录、额度和版本'));
       else entry?.resolve(result);
+      return;
+    }
+    if (method === 'account/login/completed' && this.login && params.loginId === this.login.id) {
+      if (params.success) this.login.resolve();
+      else this.login.reject(new Error('面试专用登录未完成，请重新登录'));
       return;
     }
     const active = this.turns.get(params?.threadId);
@@ -179,6 +186,27 @@ class CodexConnection {
     this.send({ method: 'initialized', params: {} });
   }
 
+  async signIn(openBrowser) {
+    const { account } = await this.rpc('account/read', { refreshToken: false });
+    if (account?.type === 'chatgpt') return;
+    if (this.login) throw new Error('正在等待面试专用登录');
+    const { authUrl, loginId } = await this.rpc('account/login/start', { type: 'chatgpt' });
+    const url = new URL(authUrl);
+    if (!['https://auth.openai.com', 'https://chatgpt.com'].includes(url.origin) || url.username || url.password) {
+      throw new Error('面试专用登录地址无效');
+    }
+    const login = this.login = { ...Promise.withResolvers(), id: loginId };
+    try {
+      await Promise.all([openBrowser(url.href), login.promise]);
+    } finally { this.login = undefined; }
+  }
+
+  async owner() {
+    const { account } = await this.rpc('account/read', { refreshToken: false });
+    if (account?.type !== 'chatgpt' || !account.email) throw new Error('请在设置中登录面试专用 ChatGPT 账号');
+    return createHash('sha256').update(JSON.stringify([account.email, account.workspaceName])).digest('hex');
+  }
+
   async listModels() {
     this.models = undefined;
     const { account } = await this.rpc('account/read', { refreshToken: false });
@@ -188,6 +216,7 @@ class CodexConnection {
     do {
       const page = await this.rpc('model/list', { modelProvider: 'openai', limit: 50, cursor });
       for (const item of page.data) {
+        if (this.child.interviewModels && !this.child.interviewModels.has(item.model)) continue;
         models.push({
           model: item.model, isDefault: item.isDefault,
           efforts: item.supportedReasoningEfforts.map(e => e.reasoningEffort),
@@ -200,7 +229,8 @@ class CodexConnection {
     return models;
   }
 
-  async openThread(model, instructions, developerInstructions, dynamicTools) {
+  async openThread(model, instructions, developerInstructions, dynamicTools, persistent = false) {
+    if (persistent) return this.persistentThread({ model, instructions, developerInstructions, dynamicTools });
     const started = await this.rpc('thread/start', {
       model, modelProvider: 'openai', allowProviderModelFallback: false,
       ephemeral: true, isolatedDynamicTools: true, dynamicTools, environments: [],
@@ -212,6 +242,28 @@ class CodexConnection {
       throw new Error('Codex 未使用所选模型，请刷新模型');
     }
     return started.thread.id;
+  }
+
+  async persistentThread({ model, instructions, developerInstructions, dynamicTools, threadId }) {
+    if (!this.child.interviewModels?.has(model)) throw new Error('当前模型未在面试专用目录中启用');
+    const servers = await this.rpc('mcpServerStatus/list', {});
+    if (servers.data.length || servers.nextCursor) throw new Error('面试专用环境存在额外 MCP 服务，已停止连接');
+    const options = {
+      model, modelProvider: 'openai', approvalPolicy: 'never', sandbox: 'read-only',
+      baseInstructions: instructions, developerInstructions, personality: 'none',
+    };
+    const result = threadId
+      ? await this.rpc('thread/resume', { ...options, threadId, excludeTurns: true })
+      : await this.rpc('thread/start', { ...options, allowProviderModelFallback: false, ephemeral: false,
+        environments: [], dynamicTools });
+    const { thread, approvalPolicy, sandbox, instructionSources } = result;
+    if (!thread.id || (threadId && thread.id !== threadId) || thread.ephemeral !== false ||
+        result.model !== model || result.modelProvider !== 'openai' || approvalPolicy !== 'never' ||
+        sandbox?.type !== 'readOnly' || sandbox.networkAccess !== false || instructionSources?.length !== 0) {
+      this.release(thread.id);
+      throw new Error('Codex 会话、模型或工具权限不符合面试设置，已停止发送');
+    }
+    return thread.id;
   }
 
   release(threadId) {
@@ -248,6 +300,8 @@ class CodexConnection {
       signal.addEventListener('abort', stop, { once: true });
       const start = this.rpc('turn/start', {
         threadId, input: [{ type: 'text', text: content, text_elements: [] }],
+        ...(this.child.interviewModels && { environments: [], approvalPolicy: 'never',
+          sandboxPolicy: { type: 'readOnly', networkAccess: false } }),
         effort, summary: 'none',
       }).then(({ turn }) => {
         turnId = turn.id;
@@ -334,4 +388,4 @@ class CodexAnswers {
   }
 }
 
-module.exports = { CodexAnswers };
+module.exports = { CodexAnswers, findCodex };

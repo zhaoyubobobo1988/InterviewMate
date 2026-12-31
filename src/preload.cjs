@@ -17,6 +17,7 @@ async function invokeLocal(channel, ...args) {
 contextBridge.exposeInMainWorld('workbench', {
   getConfig: () => ipcRenderer.invoke('config:get'),
   configureCloud: value => invokeLocal('cloud:configure', value),
+  cancelInterviewLogin: () => invokeLocal('cloud:cancel-login'),
   listCodexModels: () => invokeLocal('cloud:codex-models'),
   warmCloud: () => ipcRenderer.invoke('cloud:warm'),
   installModel: source => invokeLocal('model:install', source),
@@ -51,7 +52,7 @@ contextBridge.exposeInMainWorld('workbench', {
   refreshBalance: () => ipcRenderer.invoke('business:balance'),
   listLedger: offset => ipcRenderer.invoke('business:ledger', offset),
   getServiceStatus: () => ipcRenderer.invoke('service:status'),
-  startInterview: () => ipcRenderer.invoke('business:start'),
+  startInterview: options => ipcRenderer.invoke('business:start', options),
   endInterview: () => ipcRenderer.invoke('business:end'),
   listInterviewRecords: () => ipcRenderer.invoke('records:list'),
   getInterviewRecord: id => ipcRenderer.invoke('records:get', id),

@@ -204,10 +204,21 @@ class InterviewRecords {
   get(account, id) {
     return this.run(account, db => {
       const record = db.get(id);
-      if (account === LOCAL_PROFILE) record.review = db.review(id);
+      if (account === LOCAL_PROFILE) {
+        record.review = db.review(id);
+        // The renderer never receives or chooses a native thread ID.
+        if (db.thread(id)) record.chat = db.reviewChat(id);
+      }
       record.questions = record.questions.map(({ audioPath, ...question }) => ({ ...question, hasAudio: Boolean(audioPath) }));
       return record;
     });
+  }
+
+  thread(id) { return this.run(LOCAL_PROFILE, db => db.thread(id)); }
+  bindThread(id, data) { return this.run(LOCAL_PROFILE, db => db.bindThread(id, data)); }
+  unbindThread(threadId) { return this.run(LOCAL_PROFILE, db => db.unbindThread(threadId)); }
+  appendReview(id, threadId, question, answer) {
+    return this.run(LOCAL_PROFILE, db => db.appendReview(id, threadId, question, answer));
   }
 
   saveReview(id, body) {
@@ -273,7 +284,10 @@ class InterviewRecords {
       const zip = new JSZip();
       if (account === LOCAL_PROFILE) {
         const review = db.review(id);
-        if (review) zip.file('面试复盘.md', review + '\n');
+        if (review) {
+          const chat = db.reviewChat(id).map(({ question, answer }) => '\n\n## 我\n\n' + question + '\n\n## Codex\n\n' + answer);
+          zip.file('面试复盘.md', review + chat.join('') + '\n');
+        }
       }
       const elapsed = record.elapsedSeconds ?? (record.endedAt
         ? Math.max(0, Math.floor((Date.parse(record.endedAt) - Date.parse(record.startedAt)) / 1000)) : null);

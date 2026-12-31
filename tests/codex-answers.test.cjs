@@ -7,6 +7,9 @@ const os = require('node:os');
 const path = require('node:path');
 const { CodexAnswers } = require('../src/codex-answers.cjs');
 const { CloudAnswers } = require('../src/cloud-answers.cjs');
+const { InterviewRecords, LOCAL_PROFILE } = require('../src/interview-records.cjs');
+const { reviewInThread } = require('../src/interview-analysis.cjs');
+const { interviewCatalog } = require('../src/interview-codex.cjs');
 const { LocalMaterials } = require('../src/local-materials.cjs');
 
 const selected = { provider: 'codex', model: 'test-model' };
@@ -30,12 +33,21 @@ async function setup(t) {
     let result = {};
     if (method === 'config/read') result.config = child.config ?? {};
     if (method === 'account/read') result.account = child.account;
+    if (method === 'account/login/start') result = child.login;
     if (method === 'model/list') result.data = [
       { model: selected.model, isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: 'low' }] },
       { model: 'second', isDefault: false, supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'max' }] },
     ];
     if (method === 'thread/start') {
       result = { thread: { id: String(++sequence) }, model: params.model, modelProvider: 'openai' };
+    }
+    if (method === 'mcpServerStatus/list') result.data = child.servers || [];
+    if (method === 'thread/resume' || (method === 'thread/start' && !params.ephemeral)) {
+      result = {
+        thread: { id: params.threadId || result.thread.id, ephemeral: false },
+        model: params.model, modelProvider: 'openai', approvalPolicy: 'never',
+        instructionSources: [], sandbox: { type: 'readOnly', networkAccess: false }, ...child.override,
+      };
     }
     if (method === 'turn/start') {
       result.turn = { id: 'turn-' + params.threadId };
@@ -427,4 +439,144 @@ test('并行 Codex 回答可单独停止，其他题继续，进程退出时不�
   await assert.rejects(last, /断开/);
   assert.equal(requests.filter(r => r.method === 'turn/start').length, 3);
   assert.equal(requests.filter(r => r.method === 'initialize').length, 1);
+});
+
+test('专用模型目录保留模型和推理能力，移除内建编程、搜索和协作工具', () => {
+  const { models: [model] } = interviewCatalog({ models: [{
+    slug: 'example', default_reasoning_level: 'low', shell_type: 'unified_exec', supports_search_tool: true,
+    tool_mode: 'code_mode_only', multi_agent_version: 'v2', multi_agent_reasoning_effort: 'high',
+    experimental_supported_tools: ['clock', 'multi_agent_v2_in_code_mode'], apply_patch_tool_type: 'freeform',
+  }] });
+  assert.deepEqual(model, { slug: 'example', default_reasoning_level: 'low', shell_type: 'disabled',
+    supports_search_tool: false, experimental_supported_tools: [], apply_patch_tool_type: null, node_repl_disabled: true });
+});
+
+test('面试专用登录只打开官方地址，完成前不启用，恢复配置不保存账号或登录链接', async t => {
+  const { cloud, codex, child, send, file } = await setup(t);
+  cloud.interviewCodex = codex;
+  child.interviewModels = new Set([selected.model]);
+  child.account = null;
+  const config = { provider: 'codex', persistent: true, signIn: true };
+  child.login = { loginId: 'test', authUrl: 'https://auth.openai.com.example.invalid/login' };
+  await assert.rejects(cloud.configure(config, () => assert.fail('打开了未知站点')), /登录地址无效/);
+  child.login.authUrl = 'https://auth.openai.com/authorize?state=test';
+  await cloud.configure(config, url => {
+    assert.equal(url, child.login.authUrl);
+    assert.equal(cloud.status().enabled, false);
+    child.account = { type: 'chatgpt', email: 'private' };
+    send({ method: 'account/login/completed', params: { loginId: 'test', success: true } });
+  });
+  assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')), { ...selected, effort: 'low', persistent: true });
+  const restored = new CloudAnswers(file, {});
+  await restored.restore();
+  assert.equal(restored.status().persistent, true);
+});
+
+async function persistentFixture(t) {
+  const fixture = await setup(t);
+  const { cloud, codex, file, child } = fixture;
+  child.interviewModels = new Set([selected.model]);
+  cloud.interviewCodex = codex;
+  cloud.records = new InterviewRecords(file + '.db');
+  await cloud.configure({ ...selected, persistent: true });
+  return { ...fixture, records: cloud.records };
+}
+
+test('原生预读、面试、重开复盘和多次追问都绑定同一场，结束后拒读资料和外部工具', async t => {
+  const { records, cloud, codex, child, file, requests, notify, send } = await persistentFixture(t);
+  const id = 'a', signal = new AbortController().signal;
+  const speech = [{ speaker: 'interviewer', text: '你做了什么？' }, { speaker: 'candidate', text: '最后一句原话' }];
+  const options = { ...context, retrieval: 'native', continuous: true, documents: () => [{ name: 'A', text: '授权资料' }] };
+  const turns = [];
+  child.on('turn', params => setImmediate(() => {
+    const { threadId } = params;
+    turns.push(params);
+    if (turns.length > 2) {
+      for (const [method, tool] of [['item/tool/call', 'read_interview_files'], ['item/tool/call', 'shell'],
+        ['item/tool/requestUserInput'], ['item/commandExecution/requestApproval']]) {
+        send({ id: 911, method, params: { threadId, tool, arguments: { ids: [1] } } });
+        assert.equal(requests.at(-1).error.code, -32601);
+      }
+    }
+    notify('item/agentMessage/delta', threadId, { delta: ['已就绪', '参考答案', '复盘内容', '追问回答'][turns.length - 1] });
+    notify('turn/completed', threadId, { turn: { status: 'completed' } });
+  }));
+  await cloud.prepareNative(options);
+  await records.begin(LOCAL_PROFILE, { interview_session_id: id });
+  await cloud.beginScene(id, options);
+  for (const { speaker, text } of speech) await records.updateQuestion(LOCAL_PROFILE, id,
+    { id: speaker, transcript: text, presentation: { speaker } });
+  await cloud.answer({ ...options, speech, end: 0 }, speech[0].text, () => {}, signal);
+  await cloud.finishScene(speech);
+  await records.finish(LOCAL_PROFILE, { interview_session_id: id, ended_at: new Date().toISOString() });
+  const db = new InterviewRecords(file + '.db');
+  const original = await db.get(LOCAL_PROFILE, id);
+  assert.equal(original.threadId, undefined);
+  assert.deepEqual(original.chat, []);
+  const run = (record, input) => reviewInThread(codex, db, record, input, () => {}, signal);
+  assert.equal(await run(original, { kind: 'review' }), '复盘内容');
+  const record = await db.get(LOCAL_PROFILE, id);
+  assert.equal(await run(record, { kind: 'review' }), '复盘内容');
+  assert.equal(await run(record, { kind: 'followUp', text: '这题呢？' }), '追问回答');
+  const final = await db.get(LOCAL_PROFILE, id);
+  assert.equal(final.review, '复盘内容');
+  assert.equal(final.chat[0].question, '这题呢？');
+  assert.equal(final.chat[0].answer, '追问回答');
+  const starts = requests.filter(r => r.method === 'thread/start');
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0].params.ephemeral, false);
+  assert.deepEqual(starts[0].params.dynamicTools.map(tool => tool.name), ['read_interview_files']);
+  assert.deepEqual(turns.map(x => x.threadId), ['1', '1', '1', '1']);
+  assert.ok(turns.every(x => x.sandboxPolicy.networkAccess === false && !x.environments.length));
+  assert.equal(requests.filter(r => r.method === 'thread/resume').length, 2);
+  const last = requests.filter(r => r.method === 'thread/inject_items').at(-1);
+  assert.match(JSON.stringify(last), /候选人实际发言.*最后一句原话/);
+  assert.match(turns[2].input[0].text, /片段2.*候选人.*最后一句原话/);
+  assert.doesNotMatch(turns[2].input[0].text, /授权资料|参考答案$/);
+  assert.equal(turns[3].input[0].text, '【面试后追问】\n这题呢？');
+  child.account.email = 'other';
+  await assert.rejects(run(final, { kind: 'followUp', text: '别的账号' }), /本场面试使用的/);
+  assert.equal(turns.length, 4);
+  await db.remove(LOCAL_PROFILE, id);
+  assert.equal(await db.thread(id), undefined);
+});
+
+test('专用环境遇到额外服务、指令、放宽的权限或错误会话 ID 时阻止发送', async t => {
+  const { child, codex, requests } = await persistentFixture(t);
+  const conn = await codex.connection();
+  const params = { threadId: 'owned', model: selected.model };
+  child.servers = [{ name: 'unexpected' }];
+  await assert.rejects(conn.persistentThread(params), /MCP/);
+  child.servers = [];
+  for (const override of [{ instructionSources: ['other.md'] }, { approvalPolicy: 'on-request' },
+    { sandbox: { type: 'readOnly', networkAccess: true } }, { thread: { id: 'other', ephemeral: false } }]) {
+    child.override = override;
+    await assert.rejects(conn.persistentThread(params), /停止发送/);
+  }
+  assert.equal(requests.some(r => r.method === 'turn/start'), false);
+});
+
+test('主动清空会话解除关联，下一场重新建立，未授权的单题仍严格隔离', async t => {
+  const { child, cloud, records, requests, notify } = await persistentFixture(t);
+  const options = { ...context, retrieval: 'native', continuous: true };
+  for (const id of ['a', 'b']) {
+    await records.begin(LOCAL_PROFILE, { interview_session_id: id });
+    await cloud.beginScene(id, options);
+    assert.ok(await records.thread(id));
+    if (id === 'a') {
+      await cloud.resetNative();
+      assert.equal(await records.thread(id), undefined);
+    }
+    await cloud.finishScene([]);
+  }
+  assert.equal((await records.thread('b')).threadId, '2');
+  assert.deepEqual(requests.filter(r => r.method === 'thread/delete').map(r => r.params.threadId), ['1']);
+  child.once('turn', ({ threadId }) => {
+    notify('item/agentMessage/delta', threadId, { delta: '回答' });
+    notify('turn/completed', threadId, { turn: { status: 'completed' } });
+  });
+  await cloud.answer({ ...options, continuous: false }, '单题', () => {}, new AbortController().signal);
+  const single = requests.filter(r => r.method === 'thread/start').at(-1).params;
+  assert.equal(single.isolatedDynamicTools, true);
+  assert.equal(single.ephemeral, true);
 });

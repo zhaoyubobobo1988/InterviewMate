@@ -62,6 +62,41 @@ class InterviewRecordDatabase {
 
   enableReviews() {
     this.db.exec('CREATE TABLE IF NOT EXISTS reviews (interview_id TEXT PRIMARY KEY NOT NULL REFERENCES interviews(id) ON DELETE CASCADE, body TEXT NOT NULL) STRICT');
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS codex_threads (
+        interview_id TEXT PRIMARY KEY NOT NULL REFERENCES interviews(id) ON DELETE CASCADE,
+        thread_id TEXT UNIQUE NOT NULL, owner TEXT NOT NULL, model TEXT NOT NULL, effort TEXT
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS review_chat (
+        seq INTEGER PRIMARY KEY, interview_id TEXT NOT NULL REFERENCES codex_threads(interview_id) ON DELETE CASCADE,
+        question TEXT NOT NULL, answer TEXT NOT NULL
+      ) STRICT;
+    `);
+  }
+
+  thread(id) {
+    return this.db.prepare('SELECT thread_id AS threadId, owner, model, effort FROM codex_threads WHERE interview_id = ?').get(id);
+  }
+
+  bindThread(id, { threadId, owner, model, effort }) {
+    const saved = this.db.prepare(`INSERT INTO codex_threads (interview_id, thread_id, owner, model, effort)
+      SELECT id, ?, ?, ?, ? FROM interviews WHERE id = ? AND ended_at IS NULL`).run(threadId, owner, model, effort ?? null, id);
+    if (!saved.changes) throw new Error('本场面试已结束，无法关联 Codex 会话');
+  }
+
+  unbindThread(threadId) {
+    this.db.prepare('DELETE FROM codex_threads WHERE thread_id = ?').run(threadId);
+  }
+
+  reviewChat(id) {
+    return this.db.prepare('SELECT question, answer FROM review_chat WHERE interview_id = ? ORDER BY seq').all(id);
+  }
+
+  appendReview(id, threadId, question, answer) {
+    const saved = this.db.prepare(`INSERT INTO review_chat (interview_id, question, answer)
+      SELECT interview_id, ?, ? FROM codex_threads JOIN reviews USING(interview_id)
+      WHERE interview_id = ? AND thread_id = ?`).run(question, answer, id, threadId);
+    if (!saved.changes) throw new Error('面试记录已变更，追问未保存');
   }
 
   review(id) {

@@ -1316,6 +1316,9 @@ function clearHistorySelection() {
     $('history-loading').hidden = true;
     $('history-turns').replaceChildren();
     $('history-report-text').replaceChildren();
+    $('history-chat').replaceChildren();
+    $('history-chat-state').hidden = $('history-composer').hidden = true;
+    $('history-input').value = '';
   } else if (historySession) {
     historySession.toggle.setAttribute('aria-expanded', 'false');
     historySession.questions.hidden = true;
@@ -1518,7 +1521,10 @@ async function toggleCapture() {
   if (business.interview) return startCapture(standalone ? interviewMode : $('source').value);
   const started = await businessAction(async () => {
     if (!await startCapture(standalone ? interviewMode : 'dual', true)) return business;
-    return window.workbench.startInterview();
+    if (standalone && cloudState?.persistent && dualInterview() && window.MaterialsUI.native && !conversationId && !conversationOptOut) {
+      await resetConversation(true);
+    }
+    return window.workbench.startInterview(standalone ? questionOptions() : undefined);
   });
   if (!started || !business.interview) { await stopCapture('interview-ended'); return; }
   for (const input of captureInputs) input.recording = true;
@@ -1621,7 +1627,7 @@ $('audio-file').onchange = async event => {
       pcm[i] = Math.round(sample * (sample < 0 ? 32768 : 32767));
     }
     if (standalone) {
-      if (!business.interview && !await businessAction(() => window.workbench.startInterview())) return;
+      if (!business.interview && !await businessAction(() => window.workbench.startInterview(questionOptions()))) return;
       $('capture-state').textContent = '已导入 WAV';
       $('diagnostic-summary').textContent = '本机转写 · WAV · ' + audio.duration.toFixed(1) + ' 秒';
     }
@@ -1650,7 +1656,8 @@ function renderConversation(id) {
   $('conversation-enabled').disabled = !cloudEnabled;
   $('conversation-clear').disabled = !id;
   $('conversation-hint').textContent = !cloudEnabled ? '请先启用云端回答'
-    : id && window.MaterialsUI.native ? 'Codex 原生会话 · 随题发送新增的双方发言'
+    : id && window.MaterialsUI.native ? (cloudState?.persistent ? '本场原生会话将保存，可在智能复盘中继续交流' : 'Codex 原生会话 · 随题发送新增的双方发言')
+    : !id && cloudState?.persistent && dualInterview() && window.MaterialsUI.native && !conversationOptOut ? '开场自动保存连续对话，可手动关闭'
     : automaticDual() && !id && !conversationOptOut ? '自动回答会开启双方上下文，可单独关闭'
     : dualInterview() ? (id ? '近期双方发言与相关旧片段，最多 5000 字' : '麦克风仅本机转写，开启后随题发送')
     : id ? '最近 8 题、上题参考回答与相关旧问题' : '开启后随题发送本场相关问答';
@@ -1721,9 +1728,11 @@ function showCloudSource(source, selectedId = cloudState.activeId) {
   $('cloud-save').hidden = codex && !$('codex-model').value;
   $('cloud-key').value = $('cloud-headers').value = $('cloud-extra').value = '';
   if (codex) {
-    $('codex-use-local').textContent = codexEnabled ? '重新读取本机配置' : '一键使用本机 Codex';
+    $('codex-use-local').textContent = cloudState.persistent ? '切回临时会话' : codexEnabled ? '重新读取本机配置' : '一键使用本机 Codex';
+    $('codex-persistent').textContent = cloudState.persistent ? '专用登录已启用 · 重新连接' : '登录并启用';
     $('cloud-save').textContent = '使用所选模型';
-    cloudMessage(codexEnabled ? '本机配置有变化时可重新读取。' : '检测模型不会提交面试内容。');
+    cloudMessage(cloudState.persistent ? '原生双路面试会自动开启连续对话。关闭后，新提问使用临时会话。'
+      : codexEnabled ? '本机配置有变化时可重新读取。' : '检测模型不会提交面试内容。');
     return;
   }
   const presets = apiPresets[source];
@@ -1815,9 +1824,14 @@ function renderCloud(status, warning) {
 
 async function configureCloud(value) {
   const local = value?.useLocalConfig;
+  if (value?.provider === 'codex' && !local && cloudState?.persistent) value.persistent = true;
   const source = cloudSource;
   const removeInactive = value?.removeId && value.removeId !== cloudState.activeId;
   setCloudBusy(true);
+  if (value?.signIn) {
+    $('codex-login-cancel').hidden = false;
+    cloudMessage('正在连接面试专用 Codex，首次登录请在浏览器完成 ChatGPT 授权。');
+  }
   if (local) {
     $('codex-connect').textContent = '正在读取 Codex…';
     cloudMessage('正在读取本机 Codex 的登录状态、模型和推理强度…');
@@ -1839,6 +1853,7 @@ async function configureCloud(value) {
     if (local) toast(error.message);
   } finally {
     $('codex-connect').textContent = '一键使用本机 Codex';
+    $('codex-login-cancel').hidden = true;
     setCloudBusy(false);
   }
 }
@@ -1854,6 +1869,8 @@ if (standalone) {
   for (const source of ['codex', 'official', 'third']) {
     $('source-' + source).onclick = () => { if (cloudSource !== source) showCloudSource(source); };
   }
+  $('codex-persistent').onclick = () => configureCloud({ provider: 'codex', persistent: true, signIn: true });
+  $('codex-login-cancel').onclick = () => window.workbench.cancelInterviewLogin();
   $('codex-refresh').onclick = refreshCodexModels;
   $('codex-fast').onclick = () => configureCloud({ provider: 'codex', model: cloudState.model, effort: 'low' });
   $('codex-model').onchange = () => showCodexEfforts();

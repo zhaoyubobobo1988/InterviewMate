@@ -17,7 +17,7 @@ const { InterviewRecords, LOCAL_PROFILE, dialogueMarkdown } = require('./intervi
 const { LocalSession, interviewerSegment, followUpTarget } = require('./local-session.cjs');
 const { LocalMaterials, MATERIAL_EXTENSIONS, folderFiles } = require('./local-materials.cjs');
 const { CloudAnswers } = require('./cloud-answers.cjs');
-const { analyze, analysisInput } = require('./interview-analysis.cjs');
+const { analyze, analysisInput, reviewInThread } = require('./interview-analysis.cjs');
 const { AsrProcess, SmartTurnProcess } = require('./asr-process.cjs');
 const { checkHotwords, MODEL_DIRECTORY, hasModel } = require('./local-asr.cjs');
 const { installModel, installSmartTurn } = require('./model-installer.cjs');
@@ -78,6 +78,16 @@ function stopRequests() {
   localAsr?.discardPreview();
   for (const controller of asrControllers) controller.abort();
   for (const controller of answerControllers.values()) controller.abort();
+}
+
+async function endLocalInterview() {
+  // The renderer has already drained ASR on normal stop. Keep the native
+  // thread alive until its last unsent speech has been appended.
+  for (const controller of answerControllers.values()) controller.abort();
+  try { await cloud.finishScene(business.dialogue); }
+  catch (error) { cloud.onThreadError(error); }
+  stopRequests();
+  return business.end();
 }
 
 function serviceErrorMessage(error) {
@@ -461,9 +471,18 @@ async function startStandalone() {
     return smartTurn.request({ pcm });
   });
   cloud = new CloudAnswers(path.join(dataDirectory, 'cloud.local.json'), safeStorage);
+  cloud.records = records;
+  cloud.onThreadError = error => {
+    const message = 'Codex 会话未同步完成，现场记录单独保存在本机。' + error.message;
+    window?.webContents.send('records:warning', message);
+    console.error(message);
+  };
   try { await cloud.restore(); }
   catch { cloudWarning = '回答配置读取失败，请在设置中重新配置云端回答'; }
   handle('cloud:codex-models', () => cloud.codex.listModels());
+  handle('cloud:cancel-login', () => {
+    if (cloud.signingIn) cloud.interviewCodex.close();
+  });
   handle('cloud:warm', async () => {
     const { provider, model, effort } = cloud.status();
     if (provider === 'codex') await cloud.codex.select(model, effort);
@@ -474,9 +493,9 @@ async function startStandalone() {
     if (!localAsr) throw new Error('请先安装本机语音模型');
     localAsr.prime(pcm, config.asr.hotwords);
   });
-  handle('conversation:reset', enabled => {
+  handle('conversation:reset', async enabled => {
     if (enabled && !cloud.status().enabled) throw new Error('请先在设置中启用云端回答');
-    cloud.resetNative();
+    await cloud.resetNative();
     return business.resetConversation(enabled);
   });
   const resetMaterials = () => {
@@ -555,10 +574,16 @@ async function startStandalone() {
     if (analysis) throw new Error('已有整理任务正在进行');
     const { provider, model, effort } = cloud.status();
     if (provider !== 'codex') throw new Error('请先在设置中选择本机 Codex');
-    if (input.kind === 'review' && !isRequestId(input.id)) throw new Error('无效的场次编号');
+    const review = input.kind === 'review' || input.kind === 'followUp';
+    if (review && (!isRequestId(input.id) || business.interview)) throw new Error('请结束面试后选择有效的场次');
     analysis = new AbortController();
     try {
-      const record = input.kind === 'review' ? await records.get(LOCAL_PROFILE, input.id) : undefined;
+      const record = review ? await records.get(LOCAL_PROFILE, input.id) : undefined;
+      if (record?.chat) {
+        if (!cloud.profile.persistent) throw new Error('请在设置中切回面试专用 Codex');
+        return await reviewInThread(cloud.codex, records, record, input,
+          data => window?.webContents.send('analysis:progress', data), analysis.signal);
+      }
       const lines = analysisInput(input, materials?.documents ?? [], record);
       const result = await analyze(cloud.codex, model, input.kind, lines, data => {
         window?.webContents.send('analysis:progress', data);
@@ -569,7 +594,12 @@ async function startStandalone() {
   });
   handle('cloud:configure', async input => {
     const previous = cloud.profile;
-    await cloud.configure(input);
+    if (analysis) throw new Error('请先结束当前整理或复盘');
+    if (business.interview && (input?.persistent || cloud.profile?.persistent)) throw new Error('请先结束当前面试，再切换专用会话');
+    if (cloud.signingIn) throw new Error('正在等待 ChatGPT 登录');
+    cloud.signingIn = input?.signIn === true && input.persistent === true;
+    try { await cloud.configure(input, url => shell.openExternal(url)); }
+    finally { cloud.signingIn = false; }
     if (input?.removeId && previous === cloud.profile) return cloud.settings();
     analysis?.abort();
     business.resetConversation(false);
@@ -634,11 +664,18 @@ if (primaryInstance) app.whenReady().then(async () => {
     await savePersonalSettings(next);
     return { ...config.practice, hotwords: config.asr.hotwords };
   });
-  handle('business:start', () => business.start());
-  handle('business:end', () => {
-    if (standalone) stopRequests();
-    return business.end();
+  handle('business:start', async options => {
+    if (!standalone || business.interview) return business.start();
+    if (analysis) throw new Error('请先完成或停止复盘');
+    const active = cloud.profile?.persistent && business.conversationId && options?.conversationId === business.conversationId &&
+      options.nativeSession === true && options.materialsId === materials?.activeId;
+    const context = active ? (materials?.activeId ? materials.questionContext(options.materialsId) : { retrieval: 'native' }) : undefined;
+    const state = await business.start();
+    // Start recording immediately. A pending pre-read only delays the first answer.
+    void cloud.beginScene(business.requireInterview(), context).catch(cloud.onThreadError);
+    return state;
   });
+  handle('business:end', () => standalone ? endLocalInterview() : business.end());
   handle('diagnostics:export', async () => {
     const selected = await dialog.showSaveDialog(window, {
       defaultPath: 'InterviewMate-诊断.json', filters: [{ name: '诊断记录', extensions: ['json'] }],
@@ -672,10 +709,19 @@ if (primaryInstance) app.whenReady().then(async () => {
     const account = currentProfile(), { interview } = business;
     if (interview?.interview_session_id === id) throw new Error('请先结束本场面试');
     await records.get(account, id);
+    const binding = standalone && await records.thread(id);
     const { response } = await dialog.showMessageBox(window, {
-      type: 'warning', message: '删除这场面试记录和录音？', buttons: ['取消', '删除'], defaultId: 0, cancelId: 0,
+      type: 'warning', message: binding ? '删除这场面试、录音及对应的 Codex 会话和复盘对话？' : '删除这场面试记录和录音？',
+      buttons: ['取消', '删除'], defaultId: 0, cancelId: 0,
     });
-    return response === 1 && records.remove(account, id);
+    if (response !== 1) return false;
+    if (binding) {
+      if (analysis) throw new Error('请先结束当前复盘');
+      const connection = await cloud.interviewCodex.connection();
+      if (await connection.owner() !== binding.owner) throw new Error('请先登录本场面试使用的专用账号');
+      await connection.rpc('thread/delete', { threadId: binding.threadId });
+    }
+    return records.remove(account, id);
   });
   handle('audio:transcribe', async input => {
     validatePcm(input?.pcm);
@@ -849,17 +895,17 @@ if (primaryInstance) app.whenReady().then(async () => {
       void modelTask.then(finish, finish);
       return;
     }
-    if (standalone ? !business.interview : !library) return;
+    if (standalone ? !business.interview && !cloud.native?.records && !cloud.retiring : !library) return;
     event.preventDefault();
     const closing = window;
-    if (standalone) stopRequests();
-    const cleanup = standalone ? business.end() : releaseDraft();
+    const cleanup = !standalone ? releaseDraft() : business.interview ? endLocalInterview() : cloud.resetNative();
     void cleanup.catch(error => dialog.showErrorBox('面试结束信息未保存', error.message))
       .finally(() => { if (!closing.isDestroyed()) closing.close(); });
   });
   window.on('closed', () => {
     stopRequests();
-    cloud?.codex.close();
+    cloud?.localCodex.close();
+    cloud?.interviewCodex.close();
     localAsr?.worker.kill();
     smartTurn?.worker.kill();
     window = undefined;
